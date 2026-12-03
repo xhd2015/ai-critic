@@ -16,6 +16,10 @@ export interface PureTerminalViewProps {
     initialCommand?: string;
     /** Existing session ID to reconnect to */
     sessionId?: string;
+    /** Send `initialCommand` once the freshly created session is running. Only
+     * the tab that was just created passes this; restores and reconnects never
+     * rerun a command in an existing shell. */
+    sendInitialCommandOnAttach?: boolean;
     /** Called when the backend assigns a session ID */
     onSessionId?: (sessionId: string) => void;
     /** Called when connection status changes */
@@ -63,6 +67,7 @@ export const PureTerminalView = forwardRef<PureTerminalViewHandle, PureTerminalV
         name,
         initialCommand,
         sessionId,
+        sendInitialCommandOnAttach,
         onSessionId,
         onConnectionChange,
         onStateChange,
@@ -85,6 +90,7 @@ export const PureTerminalView = forwardRef<PureTerminalViewHandle, PureTerminalV
             name,
             initialCommand,
             sessionId,
+            sendInitialCommandOnAttach,
             onSessionId,
             onConnectionChange,
             onStateChange,

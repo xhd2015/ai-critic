@@ -1,47 +1,46 @@
 import { useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PureTerminalView, type PureTerminalViewHandle } from '../../../components/pure-terminal/PureTerminalView';
-import type { TerminalTheme } from '../../../hooks/usePureTerminal';
+import { createTerminalSession } from '../../../api/terminal';
+import { TerminalEmptyState } from './TerminalEmptyState';
+import { terminalPageTheme } from './terminalThemes';
 import './TerminalPage.css';
 
-// Mobile-friendly dark theme
-const v2Theme: TerminalTheme = {
-    background: '#0f172a',
-    foreground: '#e2e8f0',
-    cursor: '#60a5fa',
-    cursorAccent: '#0f172a',
-    selectionBackground: '#334155',
-    black: '#0f172a',
-    red: '#ef4444',
-    green: '#22c55e',
-    yellow: '#eab308',
-    blue: '#3b82f6',
-    magenta: '#a855f7',
-    cyan: '#06b6d4',
-    white: '#f1f5f9',
-    brightBlack: '#475569',
-    brightRed: '#f87171',
-    brightGreen: '#4ade80',
-    brightYellow: '#facc15',
-    brightBlue: '#60a5fa',
-    brightMagenta: '#c084fc',
-    brightCyan: '#22d3ee',
-    brightWhite: '#ffffff',
-};
-
 /**
- * TerminalPage - A standalone terminal page using PureTerminalView.
- * 
- * This is a simple single-terminal view without tabs, used at the /terminal route.
- * It provides a clean terminal experience with just connection status and reconnect functionality.
+ * TerminalPage - A standalone single-terminal page at the /terminal route.
+ *
+ * A web attachment never creates a PTY, so this page either attaches to the
+ * session named in `?terminal=<id>` or creates one explicitly with POST and then
+ * attaches. It never opens a socket without an id: that path is what leaked
+ * duplicate shells. Creating on mount is avoided on purpose — StrictMode's
+ * double effect would mint two sessions instead of one.
  */
 export function TerminalPage() {
     const navigate = useNavigate();
+    const [searchParams] = useSearchParams();
+    const attachedId = searchParams.get('terminal') ?? undefined;
     const terminalRef = useRef<PureTerminalViewHandle>(null);
     const [connected, setConnected] = useState(false);
+    const [sessionId, setSessionId] = useState<string | undefined>(attachedId);
+    const [creating, setCreating] = useState(false);
+    const [error, setError] = useState<string | null>(null);
 
     const handleBack = () => {
         navigate(-1);
+    };
+
+    const handleCreate = async () => {
+        if (creating) return;
+        setCreating(true);
+        setError(null);
+        try {
+            const info = await createTerminalSession('Terminal 1');
+            setSessionId(info.id);
+        } catch (err) {
+            setError(err instanceof Error && err.message ? err.message : 'Failed to create terminal');
+        } finally {
+            setCreating(false);
+        }
     };
 
     return (
@@ -54,7 +53,7 @@ export function TerminalPage() {
                     <span>Back</span>
                 </button>
                 <span className="terminal-page-title">Terminal</span>
-                {connected ? (
+                {sessionId && connected ? (
                     <div className="terminal-page-status connected">
                         <span className="status-dot">●</span>
                         <span className="status-text">Connected</span>
@@ -63,20 +62,32 @@ export function TerminalPage() {
                     <button
                         className="terminal-page-status disconnected clickable"
                         onClick={() => terminalRef.current?.reconnect()}
+                        disabled={!sessionId}
                         title="Click to reconnect"
                     >
                         <span className="status-dot">○</span>
-                        <span className="status-text">Reconnect</span>
+                        <span className="status-text">{sessionId ? 'Reconnect' : 'Unavailable'}</span>
                     </button>
                 )}
             </div>
             <div className="terminal-page-content">
-                <PureTerminalView
-                    ref={terminalRef}
-                    theme={v2Theme}
-                    onConnectionChange={setConnected}
-                    autoFocus
-                />
+                {sessionId ? (
+                    <PureTerminalView
+                        ref={terminalRef}
+                        theme={terminalPageTheme}
+                        sessionId={sessionId}
+                        onConnectionChange={setConnected}
+                        autoFocus
+                    />
+                ) : (
+                    <TerminalEmptyState
+                        failed={!!error}
+                        error={error}
+                        creating={creating}
+                        onCreate={handleCreate}
+                        onRetry={handleCreate}
+                    />
+                )}
             </div>
         </div>
     );

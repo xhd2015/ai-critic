@@ -1,21 +1,27 @@
 import { useState, useRef } from 'react';
-import { deleteTerminalSession } from '../api/terminal';
+import { deleteTerminalSession, createTerminalSession } from '../api/terminal';
 import { useCurrent } from './useCurrent';
+import {
+    getNextTerminalName,
+    restoreTabs,
+    tabFromCreatedSession,
+    pickActiveTabId,
+    type TerminalTab,
+} from './terminalTabsCore';
 
-export interface TerminalTab {
-    id: string;
-    name: string;
-    cwd?: string;
-    initialCommand?: string;
-    /** Backend session ID, set after session is created or when restoring */
-    sessionId?: string;
-    /** Whether this tab should auto-focus when connected */
-    autoFocus?: boolean;
+export type { TerminalTab } from './terminalTabsCore';
+
+/** What the initial load decided, so the view can offer Retry instead of Create. */
+export type TerminalLoadState = 'loading' | 'ready' | 'failed';
+
+function messageOf(err: unknown, fallback: string): string {
+    return err instanceof Error && err.message ? err.message : fallback;
 }
 
 interface UseTerminalTabsOptions {
-    /** Async function to load initial sessions */
-    loadSessions?: () => Promise<Array<{ id: string; name: string; cwd?: string }>>;
+    /** Async function to load initial sessions. Required: a tab must always map
+     * to a real backend session, so there is no local-only fallback. */
+    loadSessions: () => Promise<Array<{ id: string; name: string; cwd?: string }>>;
     /** Default working directory for new tabs */
     defaultCwd?: string;
     /** URL-selected backend session, applied after initial loading. */
@@ -27,122 +33,103 @@ interface UseTerminalTabsReturn {
     activeTabId: string | null;
     loading: boolean;
     error: string | null;
+    loadState: TerminalLoadState;
     setActiveTabId: (id: string) => void;
-    createTab: (options?: { name?: string; cwd?: string; initialCommand?: string; autoFocus?: boolean }) => void;
+    /** Create the backend session first, then add a tab that already owns it. */
+    createTab: (options?: { name?: string; cwd?: string; initialCommand?: string; autoFocus?: boolean }) => Promise<void>;
     closeTab: (id: string) => void;
     setTabSessionId: (tabId: string, sessionId: string) => void;
     clearAutoFocus: (tabId: string) => void;
+    /** Retry a failed initial load. */
+    retryLoad: () => void;
     /** Trigger loading sessions (idempotent — only loads once) */
     ensureLoaded: () => void;
 }
 
-/** Return the next unique "Terminal N" name that doesn't collide with existing names. */
-function getNextTerminalName(existingNames: string[]): string {
-    const nameSet = new Set(existingNames);
-    let num = 1;
-    while (nameSet.has(`Terminal ${num}`)) {
-        num++;
-    }
-    return `Terminal ${num}`;
-}
-
-export function useTerminalTabs(options: UseTerminalTabsOptions = {}): UseTerminalTabsReturn {
+export function useTerminalTabs(options: UseTerminalTabsOptions): UseTerminalTabsReturn {
     const { loadSessions, defaultCwd } = options;
     const selectionRef = useCurrent(options.selectedSessionId);
 
     const [tabs, setTabs] = useState<TerminalTab[]>([]);
     const [activeTabId, setActiveTabId] = useState<string | null>(null);
-    const [loading, setLoading] = useState(!!loadSessions);
+    const [loading, setLoading] = useState(true);
+    const [loadState, setLoadState] = useState<TerminalLoadState>('loading');
     const [error, setError] = useState<string | null>(null);
     const loadedRef = useRef(false);
+    const creatingRef = useRef(false);
+    // Names must be unique against the newest tab list, not a stale render.
+    const tabsRef = useCurrent(tabs);
 
-    const ensureLoaded = () => {
-        if (loadedRef.current || !loadSessions) return;
-        loadedRef.current = true;
-
+    const load = () => {
         setLoading(true);
+        setLoadState('loading');
         loadSessions()
             .then(sessions => {
-                if (sessions.length === 0 && selectionRef.current) {
-                    setError('The selected terminal is no longer available. Create a new terminal to continue.');
-                    setTabs([]);
-                    setActiveTabId(null);
-                } else if (sessions.length === 0) {
-                    // Create a default terminal tab
-                    const defaultTab: TerminalTab = {
-                        id: `term-${crypto.randomUUID()}`,
-                        name: 'Terminal 1',
-                        cwd: defaultCwd,
-                    };
-                    setTabs([defaultTab]);
-                    setActiveTabId(defaultTab.id);
-                } else {
-                    const restored: TerminalTab[] = sessions.map(s => ({
-                        id: `term-${s.id}`,
-                        name: s.name,
-                        cwd: s.cwd,
-                        sessionId: s.id,
-                    }));
-                    setTabs(restored);
-                    setActiveTabId((restored.find(t => t.sessionId === selectionRef.current) ?? restored[0]).id);
-                }
+                setError(null);
+                // Zero sessions restores zero tabs: creating is a user action.
+                const restored = restoreTabs(sessions);
+                setTabs(restored);
+                setActiveTabId(pickActiveTabId(restored, selectionRef.current));
+                setLoadState('ready');
                 setLoading(false);
             })
             .catch(err => {
-                setError(err?.message || 'Failed to load sessions');
-                // A failed list request must not create a replacement shell.
+                // A failed list request must not create a replacement shell, and
+                // must not look like "no terminals" — offer Retry instead.
+                setError(messageOf(err, 'Failed to load sessions'));
+                setLoadState('failed');
                 setTabs([]);
                 setActiveTabId(null);
                 setLoading(false);
             });
     };
 
-    // If no loadSessions, ensure we have at least one tab
-    if (!loadSessions && !loadedRef.current) {
+    const ensureLoaded = () => {
+        if (loadedRef.current) return;
         loadedRef.current = true;
-        if (tabs.length === 0) {
-            const defaultTab: TerminalTab = {
-                id: `term-${crypto.randomUUID()}`,
-                name: 'Terminal 1',
-                cwd: defaultCwd,
-            };
-            setTabs([defaultTab]);
-            setActiveTabId(defaultTab.id);
-        }
-    }
+        load();
+    };
 
-    const createTab = (opts?: { name?: string; cwd?: string; initialCommand?: string; autoFocus?: boolean }) => {
-        const newId = `term-${crypto.randomUUID()}`;
-        const newName = opts?.name || getNextTerminalName(tabs.map(t => t.name));
-        const newTab: TerminalTab = {
-            id: newId,
-            name: newName,
-            cwd: opts?.cwd || defaultCwd,
-            initialCommand: opts?.initialCommand,
-            autoFocus: opts?.autoFocus,
-        };
-        setTabs(prev => [...prev, newTab]);
-        setActiveTabId(newId);
+    const retryLoad = () => {
+        if (loading) return;
+        load();
+    };
+
+    const createTab = async (opts?: { name?: string; cwd?: string; initialCommand?: string; autoFocus?: boolean }) => {
+        // Coalesce double taps: two POSTs would mint two permanent shells.
+        if (creatingRef.current) return;
+        creatingRef.current = true;
+        const cwd = opts?.cwd || defaultCwd;
+        const name = opts?.name || getNextTerminalName(tabsRef.current.map(t => t.name));
+        try {
+            const info = await createTerminalSession(name, cwd);
+            const newTab = tabFromCreatedSession(info, { ...opts, cwd }, name);
+            setTabs(prev => [...prev, newTab]);
+            setActiveTabId(newTab.id);
+            setError(null);
+            setLoadState('ready');
+        } catch (err) {
+            // No tab, no socket. Surface the failure so the view can retry.
+            setError(messageOf(err, 'Failed to create terminal'));
+            setLoadState('failed');
+        } finally {
+            creatingRef.current = false;
+        }
     };
 
     const closeTab = (id: string) => {
         setTabs(prev => {
             const tab = prev.find(t => t.id === id);
-            // Delete session on backend if it has one
+            // Closing the tab deletes the session: the X button is the explicit
+            // delete, distinct from a socket close (which only detaches).
             if (tab?.sessionId) {
                 deleteTerminalSession(tab.sessionId).catch(() => { /* ignore */ });
             }
 
             const next = prev.filter(t => t.id !== id);
             if (next.length === 0) {
-                // Create a new default tab when closing the last one
-                const defaultTab: TerminalTab = {
-                    id: `term-${crypto.randomUUID()}`,
-                    name: 'Terminal 1',
-                    cwd: defaultCwd,
-                };
-                setActiveTabId(defaultTab.id);
-                return [defaultTab];
+                setActiveTabId(null);
+                return [];
             }
 
             // If we're closing the active tab, switch to an adjacent one
@@ -172,11 +159,13 @@ export function useTerminalTabs(options: UseTerminalTabsOptions = {}): UseTermin
         activeTabId,
         loading,
         error,
+        loadState,
         setActiveTabId,
         createTab,
         closeTab,
         setTabSessionId,
         clearAutoFocus,
+        retryLoad,
         ensureLoaded,
     };
 }

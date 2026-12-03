@@ -64,3 +64,17 @@ export async function fetchTerminalSessionsPaginated(page: number = 1, pageSize:
 export async function deleteTerminalSession(sessionId: string): Promise<void> {
     await fetch(`/api/terminal/sessions?id=${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
 }
+
+/** Create the PTY first, then attach by id. A web attachment never creates a
+ * session on connect, so this POST is the only way a terminal tab is born. */
+export async function createTerminalSession(name: string, cwd?: string): Promise<TerminalSessionInfo> {
+    const resp = await fetch('/api/terminal/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, cwd: cwd ?? '' }),
+    });
+    if (!resp.ok) throw new Error(`Failed to create terminal (${resp.status})`);
+    const data = await resp.json();
+    if (!data || typeof data.id !== 'string' || !data.id) throw new Error('Invalid terminal create response');
+    return data as TerminalSessionInfo;
+}

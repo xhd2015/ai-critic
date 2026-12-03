@@ -5,6 +5,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import type { TerminalTheme } from '../types/terminal';
 import { useCurrent } from './useCurrent';
 import { TerminalConnection, type TerminalConnectionState } from './terminalConnection';
+import { planTerminalAttach } from './terminalTabsCore';
 
 export type { TerminalTheme, TerminalConnectionState };
 
@@ -16,6 +17,8 @@ export interface PureTerminalOptions {
     name?: string;
     initialCommand?: string;
     sessionId?: string;
+    /** Run `initialCommand` once the just-created session is running. */
+    sendInitialCommandOnAttach?: boolean;
     onSessionId?: (sessionId: string) => void;
     onCloseRequest?: () => void;
     onConnectionChange?: (connected: boolean) => void;
@@ -71,6 +74,14 @@ export function usePureTerminal(options: PureTerminalOptions = {}): PureTerminal
         const element = terminalRef.current;
         if (!element) return;
         const opts = optionsRef.current;
+        // Without a session id there is nothing to attach to: web attachments
+        // never create a PTY. Stay unavailable instead of probing the server,
+        // so an id-less tab (or a StrictMode probe) cannot mint a shell.
+        const plan = planTerminalAttach(opts.sessionId);
+        if (!plan.attach) {
+            setState('unavailable');
+            return;
+        }
         const xterm = new XTerm({
             cursorBlink: true, fontSize: opts.fontSize ?? 14,
             fontFamily: opts.fontFamily ?? 'Monaco, Menlo, "Ubuntu Mono", Consolas, monospace',
@@ -82,11 +93,12 @@ export function usePureTerminal(options: PureTerminalOptions = {}): PureTerminal
         xtermRef.current = xterm;
         fitAddonRef.current = addon;
         const connection = new TerminalConnection({
-            sessionId: opts.sessionId,
+            sessionId: plan.sessionId,
             initialCommand: opts.initialCommand,
+            sendInitialCommandOnAttach: opts.sendInitialCommandOnAttach,
             url: sessionId => {
                 const params = new URLSearchParams({ attach_mode: 'web' });
-                if (sessionId) params.set('session_id', sessionId);
+                params.set('session_id', sessionId ?? plan.sessionId);
                 if (opts.cwd) params.set('cwd', opts.cwd);
                 if (opts.name) params.set('name', opts.name);
                 const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';

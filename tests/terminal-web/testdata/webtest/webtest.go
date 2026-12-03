@@ -21,6 +21,9 @@ type Response struct {
 	Input        bool
 	Pong         bool
 	SameSession  bool
+	CreatedName  string
+	SecondName   string
+	AttachedByID bool
 }
 
 // Run uses a real foreground PTY command and the public REST/WebSocket API.
@@ -56,6 +59,92 @@ func Run(t *testing.T, req *Request) (*Response, error) {
 			return nil, err
 		}
 		result.Status = msg
+		sessions, err := list()
+		result.SessionCount = len(sessions)
+		return result, err
+	}
+	if req.Scenario == "web-no-id" {
+		// A web attachment with no session id must be refused as missing, never
+		// served by createShell: retries and StrictMode remounts used to leak a
+		// durable PTY per attempt.
+		conn, _, err := websocket.DefaultDialer.Dial(wsbase, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Close()
+		msg, err := readState(conn, "missing", nil)
+		if err != nil {
+			return nil, err
+		}
+		result.Status = msg
+		sessions, err := list()
+		result.SessionCount = len(sessions)
+		return result, err
+	}
+	if req.Scenario == "create" {
+		// The only web creation path: POST the session, then attach by id.
+		// The server stores the name verbatim, so the client owns uniqueness:
+		// it names the next session from the names already in the list.
+		nextName := func() (string, error) {
+			existing, err := list()
+			if err != nil {
+				return "", err
+			}
+			used := make(map[string]bool, len(existing))
+			for _, s := range existing {
+				used[s.Name] = true
+			}
+			for n := 1; ; n++ {
+				name := fmt.Sprintf("Terminal %d", n)
+				if !used[name] {
+					return name, nil
+				}
+			}
+		}
+		name, err := nextName()
+		if err != nil {
+			return nil, err
+		}
+		body := `{"name":"` + name + `","cwd":"` + t.TempDir() + `"}`
+		resp, err := http.Post(server.URL+"/api/terminal/sessions", "application/json", strings.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		var created ptywrap.SessionInfo
+		err = json.NewDecoder(resp.Body).Decode(&created)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		result.CreatedName = created.Name
+
+		conn, _, err := websocket.DefaultDialer.Dial(wsbase+"&session_id="+created.ID, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Close()
+		if _, err := readState(conn, "running", nil); err != nil {
+			return nil, err
+		}
+		result.AttachedByID = true
+
+		// A second creation must get the next free name, not a duplicate.
+		secondName, err := nextName()
+		if err != nil {
+			return nil, err
+		}
+		body2 := `{"name":"` + secondName + `","cwd":"` + t.TempDir() + `"}`
+		resp2, err := http.Post(server.URL+"/api/terminal/sessions", "application/json", strings.NewReader(body2))
+		if err != nil {
+			return nil, err
+		}
+		var second ptywrap.SessionInfo
+		err = json.NewDecoder(resp2.Body).Decode(&second)
+		resp2.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		result.SecondName = second.Name
 		sessions, err := list()
 		result.SessionCount = len(sessions)
 		return result, err

@@ -3,6 +3,9 @@ export type TerminalConnectionState = 'connecting' | 'connected' | 'reconnecting
 interface ConnectionOptions {
     sessionId?: string;
     initialCommand?: string;
+    /** Send `initialCommand` at most once, even though the tab was created with
+     * an id already assigned. Reconnects and replays never rerun it. */
+    sendInitialCommandOnAttach?: boolean;
     url: (sessionId?: string) => string;
     onState: (state: TerminalConnectionState) => void;
     onSessionId: (id: string) => void;
@@ -24,6 +27,8 @@ export class TerminalConnection {
     private terminal = false;
     private attempt = 0;
     private commandSent = false;
+    /** A created-with-id tab is not "restoring": it is a fresh shell that may
+     * still be owed its initial command. */
     private restoring: boolean;
     private retryTimer?: ReturnType<typeof setTimeout>;
     private deadlineTimer?: ReturnType<typeof setTimeout>;
@@ -33,7 +38,7 @@ export class TerminalConnection {
     constructor(options: ConnectionOptions) {
         this.options = options;
         this.sessionId = options.sessionId;
-        this.restoring = !!options.sessionId;
+        this.restoring = !!options.sessionId && !options.sendInitialCommandOnAttach;
     }
 
     start() {

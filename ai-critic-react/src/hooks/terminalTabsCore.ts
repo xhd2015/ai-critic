@@ -1,0 +1,74 @@
+import type { TerminalSessionInfo } from '../api/terminal';
+
+/** The web terminal attach gate. A web socket may only ever attach to a named
+ * session; it must never dial without one, because a web attachment that the
+ * server cannot resolve used to mint a brand-new PTY (the duplicate-tab leak).
+ * Extracted so the decision is provable without a DOM. */
+export function planTerminalAttach(sessionId?: string):
+    | { attach: true; sessionId: string }
+    | { attach: false; state: 'unavailable' } {
+    if (!sessionId) return { attach: false, state: 'unavailable' };
+    return { attach: true, sessionId };
+}
+
+export interface TerminalTab {
+    id: string;
+    name: string;
+    cwd?: string;
+    initialCommand?: string;
+    /** Backend session ID. A tab is only ever created for a real session. */
+    sessionId?: string;
+    /** Whether this tab should auto-focus when connected */
+    autoFocus?: boolean;
+    /** Run `initialCommand` on the first attach (only for a just-created tab) */
+    sendInitialCommandOnAttach?: boolean;
+}
+
+export interface CreateTabOptions {
+    name?: string;
+    cwd?: string;
+    initialCommand?: string;
+    autoFocus?: boolean;
+}
+
+/** Return the next unique "Terminal N" name that doesn't collide with existing names. */
+export function getNextTerminalName(existingNames: string[]): string {
+    const nameSet = new Set(existingNames);
+    let num = 1;
+    while (nameSet.has(`Terminal ${num}`)) {
+        num++;
+    }
+    return `Terminal ${num}`;
+}
+
+/** Server sessions become tabs 1:1. Zero sessions yields zero tabs — the caller
+ * shows an empty state, never a fabricated local shell. */
+export function restoreTabs(sessions: Array<{ id: string; name: string; cwd?: string }>): TerminalTab[] {
+    return sessions.map(s => ({
+        id: `term-${s.id}`,
+        name: s.name,
+        cwd: s.cwd,
+        sessionId: s.id,
+    }));
+}
+
+/** Build the tab for a session that POST already created, so the tab carries an
+ * id from birth and its socket can only ever attach, never create. */
+export function tabFromCreatedSession(info: TerminalSessionInfo, opts: CreateTabOptions, fallbackName: string): TerminalTab {
+    return {
+        id: `term-${crypto.randomUUID()}`,
+        name: info.name || fallbackName,
+        cwd: info.cwd || opts.cwd,
+        initialCommand: opts.initialCommand,
+        autoFocus: opts.autoFocus,
+        sessionId: info.id,
+        sendInitialCommandOnAttach: !!opts.initialCommand,
+    };
+}
+
+/** Pick which restored tab is active, preferring the URL-selected session. */
+export function pickActiveTabId(tabs: TerminalTab[], selectedSessionId?: string): string | null {
+    if (tabs.length === 0) return null;
+    const selected = selectedSessionId ? tabs.find(t => t.sessionId === selectedSessionId) : undefined;
+    return (selected ?? tabs[0]).id;
+}
