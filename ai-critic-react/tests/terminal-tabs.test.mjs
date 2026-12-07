@@ -3,10 +3,11 @@ import { test } from 'node:test';
 import { fetchTerminalSessions, createTerminalSession, deleteTerminalSession } from '../src/api/terminal.ts';
 import { TerminalConnection } from '../src/hooks/terminalConnection.ts';
 import {
-    getNextTerminalName,
     restoreTabs,
     tabFromCreatedSession,
     pickActiveTabId,
+    mergeRestoredTabs,
+    pickActiveAfterLoad,
     planTerminalAttach,
 } from '../src/hooks/terminalTabsCore.ts';
 
@@ -56,22 +57,34 @@ test('the URL-selected session wins over the first tab', () => {
 
 // ---- create is POST-then-attach -----------------------------------------
 
-test('create POSTs the name then yields a tab that already owns the session', async () => {
-    const calls = mockFetch([json({ id: 'session-9', name: 'Terminal 1', cwd: '/w' }, true, 201)]);
-    const info = await createTerminalSession('Terminal 1', '/w');
+test('create omits the name so the server assigns the next free Terminal N', async () => {
+    const calls = mockFetch([json({ id: 'session-9', name: 'Terminal 5', cwd: '/w' }, true, 201)]);
+    const info = await createTerminalSession(undefined, '/w');
     assert.equal(calls[0].method, 'POST');
-    assert.deepEqual(JSON.parse(calls[0].body), { name: 'Terminal 1', cwd: '/w' });
+    // No client-side guess may be sent: only the server sees every session.
+    assert.deepEqual(JSON.parse(calls[0].body), { name: '', cwd: '/w' });
 
-    const tab = tabFromCreatedSession(info, { cwd: '/w' }, 'Terminal 1');
+    const tab = tabFromCreatedSession(info, { cwd: '/w' });
     assert.equal(tab.sessionId, 'session-9');
+    assert.equal(tab.name, 'Terminal 5');
     assert.equal(tab.sendInitialCommandOnAttach, false);
+});
+
+test('an explicit name is forwarded verbatim', async () => {
+    const calls = mockFetch([json({ id: 'session-9', name: 'SSH Connection' }, true, 201)]);
+    await createTerminalSession('SSH Connection');
+    assert.deepEqual(JSON.parse(calls[0].body), { name: 'SSH Connection', cwd: '' });
+});
+
+test('the created tab trusts the server name, not a fallback', () => {
+    const tab = tabFromCreatedSession({ id: 'session-9', name: 'Terminal 7', cwd: '/w' }, {});
+    assert.equal(tab.name, 'Terminal 7');
 });
 
 test('a created tab with a command runs it once, on first attach only', () => {
     const tab = tabFromCreatedSession(
         { id: 'session-9', name: 'SSH Connection', cwd: '/w' },
         { initialCommand: 'ssh host' },
-        'SSH Connection',
     );
     assert.equal(tab.sendInitialCommandOnAttach, true);
     assert.equal(tab.initialCommand, 'ssh host');
@@ -79,19 +92,45 @@ test('a created tab with a command runs it once, on first attach only', () => {
 
 test('a failed POST yields no session, so no tab can be built', async () => {
     mockFetch([json({ error: 'boom' }, false, 500)]);
-    await assert.rejects(() => createTerminalSession('Terminal 1'), /Failed to create terminal \(500\)/);
+    await assert.rejects(() => createTerminalSession(), /Failed to create terminal \(500\)/);
 });
 
 test('a create response without an id cannot become an id-less tab', async () => {
     mockFetch([json({ name: 'Terminal 1' }, true, 201)]);
-    await assert.rejects(() => createTerminalSession('Terminal 1'), /Invalid terminal create response/);
+    await assert.rejects(() => createTerminalSession(), /Invalid terminal create response/);
 });
 
-test('two creations get Terminal 1 and Terminal 2, never a duplicate', () => {
-    assert.equal(getNextTerminalName([]), 'Terminal 1');
-    assert.equal(getNextTerminalName(['Terminal 1']), 'Terminal 2');
-    // The leak shape: repeated restored names must not repeat again.
-    assert.equal(getNextTerminalName(['Terminal 1', 'Terminal 1', 'Terminal 2']), 'Terminal 3');
+// ---- load() merges without stealing focus -------------------------------
+
+test('a tab created during the in-flight load survives the merge', () => {
+    const restored = restoreTabs([{ id: 'session-1', name: 'Terminal 1' }]);
+    const created = tabFromCreatedSession({ id: 'session-2', name: 'Terminal 2', cwd: '/w' }, {});
+    const merged = mergeRestoredTabs(restored, [created]);
+    assert.deepEqual(merged.map(t => t.sessionId), ['session-1', 'session-2']);
+    // The SSH tab keeps focus: taking restored[0] would deactivate it.
+    assert.equal(pickActiveAfterLoad(merged, undefined, created.id), created.id);
+});
+
+test('the merge never duplicates a session the list already returned', () => {
+    const restored = restoreTabs([{ id: 'session-1', name: 'Terminal 1' }]);
+    const same = { ...restored[0], id: 'term-local-copy' };
+    assert.equal(mergeRestoredTabs(restored, [same]).length, 1);
+});
+
+test('an explicit URL selection overrides the surviving tab', () => {
+    const restored = restoreTabs([
+        { id: 'session-1', name: 'Terminal 1' },
+        { id: 'session-2', name: 'Terminal 2' },
+    ]);
+    const created = tabFromCreatedSession({ id: 'session-3', name: 'Terminal 3', cwd: '/w' }, {});
+    const merged = mergeRestoredTabs(restored, [created]);
+    assert.equal(pickActiveAfterLoad(merged, 'session-2', created.id), restored[1].id);
+});
+
+test('with no live tab, the first restored tab is active', () => {
+    const restored = restoreTabs([{ id: 'session-1', name: 'Terminal 1' }]);
+    assert.equal(pickActiveAfterLoad(restored, undefined, null), restored[0].id);
+    assert.equal(pickActiveAfterLoad([], undefined, null), null);
 });
 
 // ---- closeTab still deletes ---------------------------------------------

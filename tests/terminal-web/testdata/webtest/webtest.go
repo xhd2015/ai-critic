@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -82,37 +83,20 @@ func Run(t *testing.T, req *Request) (*Response, error) {
 		return result, err
 	}
 	if req.Scenario == "create" {
-		// The only web creation path: POST the session, then attach by id.
-		// The server stores the name verbatim, so the client owns uniqueness:
-		// it names the next session from the names already in the list.
-		nextName := func() (string, error) {
-			existing, err := list()
+		// The only web creation path: POST the session, then attach by id. The
+		// client sends no name, so the server must assign the next free one.
+		post := func(name string) (ptywrap.SessionInfo, error) {
+			body := `{"name":"` + name + `","cwd":"` + t.TempDir() + `"}`
+			resp, err := http.Post(server.URL+"/api/terminal/sessions", "application/json", strings.NewReader(body))
 			if err != nil {
-				return "", err
+				return ptywrap.SessionInfo{}, err
 			}
-			used := make(map[string]bool, len(existing))
-			for _, s := range existing {
-				used[s.Name] = true
-			}
-			for n := 1; ; n++ {
-				name := fmt.Sprintf("Terminal %d", n)
-				if !used[name] {
-					return name, nil
-				}
-			}
+			defer resp.Body.Close()
+			var info ptywrap.SessionInfo
+			err = json.NewDecoder(resp.Body).Decode(&info)
+			return info, err
 		}
-		name, err := nextName()
-		if err != nil {
-			return nil, err
-		}
-		body := `{"name":"` + name + `","cwd":"` + t.TempDir() + `"}`
-		resp, err := http.Post(server.URL+"/api/terminal/sessions", "application/json", strings.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		var created ptywrap.SessionInfo
-		err = json.NewDecoder(resp.Body).Decode(&created)
-		resp.Body.Close()
+		created, err := post("")
 		if err != nil {
 			return nil, err
 		}
@@ -128,23 +112,42 @@ func Run(t *testing.T, req *Request) (*Response, error) {
 		}
 		result.AttachedByID = true
 
-		// A second creation must get the next free name, not a duplicate.
-		secondName, err := nextName()
-		if err != nil {
-			return nil, err
-		}
-		body2 := `{"name":"` + secondName + `","cwd":"` + t.TempDir() + `"}`
-		resp2, err := http.Post(server.URL+"/api/terminal/sessions", "application/json", strings.NewReader(body2))
-		if err != nil {
-			return nil, err
-		}
-		var second ptywrap.SessionInfo
-		err = json.NewDecoder(resp2.Body).Decode(&second)
-		resp2.Body.Close()
+		second, err := post("")
 		if err != nil {
 			return nil, err
 		}
 		result.SecondName = second.Name
+
+		// Names are resolved inside the insert lock, so parallel creates must
+		// still come back distinct rather than all landing on the same name.
+		const parallel = 4
+		var wg sync.WaitGroup
+		names := make([]string, parallel)
+		errCh := make(chan error, parallel)
+		for i := 0; i < parallel; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				info, err := post("")
+				if err != nil {
+					errCh <- err
+					return
+				}
+				names[i] = info.Name
+			}(i)
+		}
+		wg.Wait()
+		close(errCh)
+		if err := <-errCh; err != nil {
+			return nil, err
+		}
+		seen := map[string]bool{result.CreatedName: true, result.SecondName: true}
+		for _, name := range names {
+			if seen[name] {
+				return nil, fmt.Errorf("duplicate name %q from parallel creates", name)
+			}
+			seen[name] = true
+		}
 		sessions, err := list()
 		result.SessionCount = len(sessions)
 		return result, err

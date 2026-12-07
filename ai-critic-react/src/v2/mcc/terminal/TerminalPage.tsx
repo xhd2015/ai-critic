@@ -34,7 +34,9 @@ export function TerminalPage() {
         setCreating(true);
         setError(null);
         try {
-            const info = await createTerminalSession('Terminal 1');
+            // No name: the server assigns the next free "Terminal N" from every
+            // session it holds. Hardcoding one here produced duplicate tabs.
+            const info = await createTerminalSession();
             setSessionId(info.id);
         } catch (err) {
             setError(err instanceof Error && err.message ? err.message : 'Failed to create terminal');

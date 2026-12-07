@@ -2,10 +2,10 @@ import { useState, useRef } from 'react';
 import { deleteTerminalSession, createTerminalSession } from '../api/terminal';
 import { useCurrent } from './useCurrent';
 import {
-    getNextTerminalName,
     restoreTabs,
     tabFromCreatedSession,
-    pickActiveTabId,
+    mergeRestoredTabs,
+    pickActiveAfterLoad,
     type TerminalTab,
 } from './terminalTabsCore';
 
@@ -59,6 +59,7 @@ export function useTerminalTabs(options: UseTerminalTabsOptions): UseTerminalTab
     const creatingRef = useRef(false);
     // Names must be unique against the newest tab list, not a stale render.
     const tabsRef = useCurrent(tabs);
+    const activeTabIdRef = useCurrent(activeTabId);
 
     const load = () => {
         setLoading(true);
@@ -66,10 +67,17 @@ export function useTerminalTabs(options: UseTerminalTabsOptions): UseTerminalTab
         loadSessions()
             .then(sessions => {
                 setError(null);
-                // Zero sessions restores zero tabs: creating is a user action.
                 const restored = restoreTabs(sessions);
-                setTabs(restored);
-                setActiveTabId(pickActiveTabId(restored, selectionRef.current));
+                // Zero sessions restores zero tabs: creating is a user action.
+                // Merge rather than replace: a tab created while the list was in
+                // flight (SSH openTab fires on a timer) must survive, since its
+                // PTY already exists.
+                // Merge rather than replace, then keep focus unless the URL
+                // names a session. Both decisions are pure and unit-tested.
+                const merged = mergeRestoredTabs(restored, tabsRef.current);
+                const activeId = pickActiveAfterLoad(merged, selectionRef.current, activeTabIdRef.current);
+                setTabs(merged);
+                setActiveTabId(activeId);
                 setLoadState('ready');
                 setLoading(false);
             })
@@ -100,10 +108,12 @@ export function useTerminalTabs(options: UseTerminalTabsOptions): UseTerminalTab
         if (creatingRef.current) return;
         creatingRef.current = true;
         const cwd = opts?.cwd || defaultCwd;
-        const name = opts?.name || getNextTerminalName(tabsRef.current.map(t => t.name));
         try {
-            const info = await createTerminalSession(name, cwd);
-            const newTab = tabFromCreatedSession(info, { ...opts, cwd }, name);
+            // Only an explicit name is sent; otherwise the server assigns the
+            // next free "Terminal N" from every session it holds, which this
+            // client cannot see.
+            const info = await createTerminalSession(opts?.name, cwd);
+            const newTab = tabFromCreatedSession(info, { ...opts, cwd });
             setTabs(prev => [...prev, newTab]);
             setActiveTabId(newTab.id);
             setError(null);

@@ -54,10 +54,11 @@ export function restoreTabs(sessions: Array<{ id: string; name: string; cwd?: st
 
 /** Build the tab for a session that POST already created, so the tab carries an
  * id from birth and its socket can only ever attach, never create. */
-export function tabFromCreatedSession(info: TerminalSessionInfo, opts: CreateTabOptions, fallbackName: string): TerminalTab {
+export function tabFromCreatedSession(info: TerminalSessionInfo, opts: CreateTabOptions): TerminalTab {
     return {
         id: `term-${crypto.randomUUID()}`,
-        name: info.name || fallbackName,
+        // The server owns the name; do not substitute a client-side guess.
+        name: info.name,
         cwd: info.cwd || opts.cwd,
         initialCommand: opts.initialCommand,
         autoFocus: opts.autoFocus,
@@ -71,4 +72,30 @@ export function pickActiveTabId(tabs: TerminalTab[], selectedSessionId?: string)
     if (tabs.length === 0) return null;
     const selected = selectedSessionId ? tabs.find(t => t.sessionId === selectedSessionId) : undefined;
     return (selected ?? tabs[0]).id;
+}
+
+/** Restored sessions first, then any local tab the list did not return. A tab
+ * created while the list was in flight already owns a live PTY, so dropping it
+ * would orphan that shell behind a tab that no longer exists. */
+export function mergeRestoredTabs(restored: TerminalTab[], local: TerminalTab[]): TerminalTab[] {
+    const known = new Set(restored.map(t => t.sessionId));
+    const extra = local.filter(t => !t.sessionId || !known.has(t.sessionId));
+    return [...restored, ...extra];
+}
+
+/** Which tab keeps focus after an initial load resolves. An explicit URL
+ * selection wins; otherwise the currently active tab survives the merge, so a
+ * create that landed mid-load is not silently deactivated. */
+export function pickActiveAfterLoad(
+    merged: TerminalTab[],
+    selectedSessionId?: string,
+    currentActiveId?: string | null,
+): string | null {
+    if (selectedSessionId) {
+        return pickActiveTabId(merged, selectedSessionId);
+    }
+    if (currentActiveId && merged.some(t => t.id === currentActiveId)) {
+        return currentActiveId;
+    }
+    return pickActiveTabId(merged, selectedSessionId);
 }
