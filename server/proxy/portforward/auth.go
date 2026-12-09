@@ -2,6 +2,8 @@ package portforward
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/xhd2015/ai-critic/server/config"
@@ -54,6 +56,36 @@ func (t *tunnel) asPortForward(includeToken bool) PortForward {
 	return pf
 }
 
+// readAuthServerSecret reads the verifier's service secret. An unusable path is
+// an error rather than a silent empty secret: a mapping that cannot authenticate
+// to its verifier would answer 401/503 for every request.
+func readAuthServerSecret(path string) (string, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(expandHomePath(path))
+	if err != nil {
+		return "", fmt.Errorf("read auth server secret: %w", err)
+	}
+	return strings.TrimSpace(string(data)), nil
+}
+
+// expandHomePath resolves a leading ~ against the user running the hop.
+func expandHomePath(path string) string {
+	switch {
+	case path == "~":
+		if home, err := os.UserHomeDir(); err == nil {
+			return home
+		}
+	case strings.HasPrefix(path, "~/"):
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, path[2:])
+		}
+	}
+	return path
+}
+
 func hopTokenMode(auth config.PortAuth) (mode, custom string) {
 	if auth.TokenMode == config.PortAuthShared {
 		return authproxy.TokenModeShared, ""
@@ -69,8 +101,10 @@ func resolveForwardAuth(port int, req *config.PortAuth) (config.PortAuth, error)
 		return config.PortAuth{}, nil
 	}
 	out := config.PortAuth{
-		Required: true,
-		User:     strings.TrimSpace(req.User),
+		Required:             true,
+		User:                 strings.TrimSpace(req.User),
+		AuthServer:           strings.TrimSpace(req.AuthServer),
+		AuthServerSecretFile: strings.TrimSpace(req.AuthServerSecretFile),
 	}
 	mode := strings.ToLower(strings.TrimSpace(req.TokenMode))
 	token := strings.TrimSpace(req.Token)
@@ -150,15 +184,24 @@ func (m *Manager) AddForward(req ForwardRequest) (*PortForward, error) {
 	if req.Auth.Required || req.Target != nil {
 		mode, custom := hopTokenMode(req.Auth)
 		transport := origin.NewTransport()
+		// The secret is read where the hop runs, not sent over the management
+		// API: the mapping stores where to find it, never the value.
+		secret, err := readAuthServerSecret(req.Auth.AuthServerSecretFile)
+		if err != nil {
+			_ = transport.Close()
+			return nil, err
+		}
 		started, err := authproxy.Start(authproxy.Config{
-			BackendPort: port,
-			BackendURL:  target.URL(),
-			DisableAuth: !req.Auth.Required,
-			Transport:   transport,
-			AuthUser:    req.Auth.User,
-			TokenMode:   mode,
-			CustomToken: custom,
-			SecretPath:  m.secretPath(),
+			BackendPort:      port,
+			BackendURL:       target.URL(),
+			DisableAuth:      !req.Auth.Required,
+			Transport:        transport,
+			AuthUser:         req.Auth.User,
+			TokenMode:        mode,
+			CustomToken:      custom,
+			SecretPath:       m.secretPath(),
+			AuthServer:       req.Auth.AuthServer,
+			AuthServerSecret: secret,
 		})
 		if err != nil {
 			_ = transport.Close()

@@ -71,6 +71,12 @@ Options:
   --hostname H     Public hostname, e.g. house-design-aes821.xhd2015.xyz.
   --provider P     owned (default) | quick | localtunnel, or a canonical server
                    name (cloudflare_owned, cloudflare_quick).
+  --auth-server URL  Verify tokens against this service instead of one stored
+                     here. It answers valid/expired and the user behind the token;
+                     that user is forwarded as X-Llm-Proxy-User.
+  --auth-server-secret-file PATH
+                     File holding the verifier's service secret, read where the
+                     hop runs.
   --require-auth   Gate the public URL with a login page. Generates a
                    per-mapping token (not the server credential) unless
                    --auth-token or --shared-token is set.
@@ -199,7 +205,7 @@ func runPortMappingAdd(resolve func() (*client.Client, error), args []string, up
 	if hasOriginFlags(args) {
 		return runTargetMappingAdd(resolve, args, update)
 	}
-	var hostname, provider, authUser, authToken string
+	var hostname, provider, authUser, authToken, authServer, authServerSecretFile string
 	var jsonOut, requireAuth, clearAuth, sharedToken bool
 	args, err := flags.
 		String("--hostname", &hostname).
@@ -207,6 +213,8 @@ func runPortMappingAdd(resolve func() (*client.Client, error), args []string, up
 		Bool("--require-auth", &requireAuth).
 		String("--auth-user", &authUser).
 		String("--auth-token", &authToken).
+		String("--auth-server", &authServer).
+		String("--auth-server-secret-file", &authServerSecretFile).
 		Bool("--shared-token", &sharedToken).
 		Bool("--clear-auth", &clearAuth).
 		Bool("--json", &jsonOut).
@@ -278,7 +286,7 @@ func runPortMappingAdd(resolve func() (*client.Client, error), args []string, up
 	if hostname == "" {
 		return fmt.Errorf("port mapping update requires --hostname")
 	}
-	auth, err := resolvePortMappingAuth(update, previous, requireAuth, clearAuth, sharedToken, authUser, authToken)
+	auth, err := resolvePortMappingAuth(update, previous, requireAuth, clearAuth, sharedToken, authUser, authToken, authServer, authServerSecretFile)
 	if err != nil {
 		return err
 	}
@@ -375,7 +383,11 @@ func runPortMappingAdd(resolve func() (*client.Client, error), args []string, up
 	}
 	fmt.Printf("  Provider:  %s\n", canonical)
 	if printAuth.Required {
-		fmt.Printf("  Auth:      required  (%s, %s)\n", portMappingAuthMode(printAuth), portMappingAuthUser(printAuth.User))
+		if printAuth.AuthServer != "" {
+			fmt.Printf("  Auth:      external  (%s)\n", printAuth.AuthServer)
+		} else {
+			fmt.Printf("  Auth:      required  (%s, %s)\n", portMappingAuthMode(printAuth), portMappingAuthUser(printAuth.User))
+		}
 		if printAuth.Token != "" {
 			fmt.Printf("  Token:     %s\n", printAuth.Token)
 		}
@@ -387,23 +399,31 @@ func runPortMappingAdd(resolve func() (*client.Client, error), args []string, up
 	return nil
 }
 
-func resolvePortMappingAuth(update bool, previous *client.PortForwardInfo, requireAuth, clearAuth, sharedToken bool, authUser, authToken string) (client.PortAuth, error) {
+func resolvePortMappingAuth(update bool, previous *client.PortForwardInfo, requireAuth, clearAuth, sharedToken bool, authUser, authToken, authServer, authServerSecretFile string) (client.PortAuth, error) {
 	authUser = strings.TrimSpace(authUser)
 	authToken = strings.TrimSpace(authToken)
+	authServer = strings.TrimSpace(authServer)
+	authServerSecretFile = strings.TrimSpace(authServerSecretFile)
 	if requireAuth && clearAuth {
 		return client.PortAuth{}, fmt.Errorf("--clear-auth cannot be combined with --require-auth")
 	}
 	if sharedToken && authToken != "" {
 		return client.PortAuth{}, fmt.Errorf("--shared-token cannot be combined with --auth-token")
 	}
-	if !requireAuth && (authUser != "" || authToken != "" || sharedToken) {
-		return client.PortAuth{}, fmt.Errorf("--auth-user, --auth-token, and --shared-token require --require-auth")
+	if !requireAuth && (authUser != "" || authToken != "" || sharedToken || authServer != "" || authServerSecretFile != "") {
+		return client.PortAuth{}, fmt.Errorf("--auth-user, --auth-token, --shared-token, and --auth-server require --require-auth")
+	}
+	if authServer == "" && authServerSecretFile != "" {
+		return client.PortAuth{}, fmt.Errorf("--auth-server-secret-file needs --auth-server")
+	}
+	if authServer != "" && (sharedToken || authToken != "") {
+		return client.PortAuth{}, fmt.Errorf("--auth-server cannot be combined with --auth-token or --shared-token: the verifier decides")
 	}
 	if clearAuth {
 		return client.PortAuth{}, nil
 	}
 	if requireAuth {
-		auth := client.PortAuth{Required: true, User: authUser}
+		auth := client.PortAuth{Required: true, User: authUser, AuthServer: authServer, AuthServerSecretFile: authServerSecretFile}
 		if sharedToken {
 			auth.TokenMode = "shared"
 			return auth, nil
@@ -417,7 +437,12 @@ func resolvePortMappingAuth(update bool, previous *client.PortForwardInfo, requi
 		return auth, nil
 	}
 	if update && previous != nil && previous.Auth != nil && previous.Auth.Required {
-		return client.PortAuth{Required: true, User: previous.Auth.User}, nil
+		return client.PortAuth{
+			Required:             true,
+			User:                 previous.Auth.User,
+			AuthServer:           previous.Auth.AuthServer,
+			AuthServerSecretFile: previous.Auth.AuthServerSecretFile,
+		}, nil
 	}
 	return client.PortAuth{}, nil
 }
@@ -440,7 +465,15 @@ func portMappingAuthUnchanged(previous *client.PortAuth, next client.PortAuth) b
 	if previous != nil {
 		prevUser = previous.User
 	}
-	return prevUser == next.User
+	if prevUser != next.User {
+		return false
+	}
+	prevServer, prevSecret := "", ""
+	if previous != nil {
+		prevServer = previous.AuthServer
+		prevSecret = previous.AuthServerSecretFile
+	}
+	return prevServer == next.AuthServer && prevSecret == next.AuthServerSecretFile
 }
 
 func portMappingAuthMode(auth client.PortAuth) string {

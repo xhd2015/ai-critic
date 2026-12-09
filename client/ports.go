@@ -47,6 +47,13 @@ type PortAuth struct {
 	TokenMode string `json:"tokenMode,omitempty"`
 	User      string `json:"user,omitempty"`
 	Token     string `json:"token,omitempty"`
+	// AuthServer outsources token verification to another service: the mapping
+	// forwards the token and gets back whether it is valid, when it expires and
+	// which user it belongs to.
+	AuthServer string `json:"authServer,omitempty"`
+	// AuthServerSecretFile is read on the machine running the hop and sent as
+	// the verifier's service secret.
+	AuthServerSecretFile string `json:"authServerSecretFile,omitempty"`
 }
 
 // PortVisit is an ad-hoc visit session from /api/ports/visit.

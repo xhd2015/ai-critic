@@ -23,12 +23,13 @@ func hasOriginFlags(args []string) bool {
 	return false
 }
 func runTargetMappingAdd(resolve func() (*client.Client, error), args []string, update bool) error {
-	var host, scheme, hostname, provider, user, token string
+	var host, scheme, hostname, provider, user, token, authServer, authServerSecretFile string
 	var jsonOut, requireAuth, clearAuth, shared bool
 	args, err := flags.String("--target-host", &host).String("--target-scheme", &scheme).
 		String("--hostname", &hostname).String("--provider", &provider).
 		Bool("--require-auth", &requireAuth).Bool("--clear-auth", &clearAuth).
 		Bool("--shared-token", &shared).String("--auth-user", &user).String("--auth-token", &token).
+		String("--auth-server", &authServer).String("--auth-server-secret-file", &authServerSecretFile).
 		Bool("--json", &jsonOut).Help("-h,--help", portMappingHelpText()).HelpNoExit().Parse(args)
 	if errors.Is(err, flags.ErrHelp) {
 		return nil
@@ -99,8 +100,8 @@ func runTargetMappingAdd(resolve func() (*client.Client, error), args []string, 
 		}
 		body["provider"] = p
 	}
-	if requireAuth || clearAuth || shared || user != "" || token != "" {
-		auth, e := resolvePortMappingAuth(false, nil, requireAuth, clearAuth, shared, user, token)
+	if requireAuth || clearAuth || shared || user != "" || token != "" || authServer != "" || authServerSecretFile != "" {
+		auth, e := resolvePortMappingAuth(false, nil, requireAuth, clearAuth, shared, user, token, authServer, authServerSecretFile)
 		if e != nil {
 			return e
 		}

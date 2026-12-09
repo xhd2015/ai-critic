@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -37,6 +38,19 @@ type Config struct {
 	TTL          time.Duration
 	Now          func() time.Time
 	LookupShared func() ([]string, error)
+	// AuthServer outsources the "is this token still valid?" question to
+	// another service. When set, the local token modes are not consulted for a
+	// bearer token: the answer (and the user it names) comes from there.
+	AuthServer string
+	// AuthServerSecret is presented as X-Eluc-Packed-Secret, so the verifier
+	// knows the caller is a mapping and not a stranger.
+	AuthServerSecret string
+	// AuthServerCacheTTL bounds how long one verdict is reused. Zero uses
+	// DefaultExternalCacheTTL.
+	AuthServerCacheTTL time.Duration
+	// Logf reports a verification failure once, instead of turning it into a
+	// silent 503. Nil logs to the standard logger.
+	Logf func(format string, args ...any)
 }
 
 type Server struct {
@@ -105,14 +119,15 @@ func (s *Server) Alive() bool {
 	return s != nil && !s.closed.Load()
 }
 
-func (s *Server) Matches(backendPort int, authUser, tokenMode, customToken string) bool {
+func (s *Server) Matches(backendPort int, authUser, tokenMode, customToken, authServer string) bool {
 	if s == nil {
 		return false
 	}
 	return s.cfg.BackendPort == backendPort &&
 		s.cfg.AuthUser == strings.TrimSpace(authUser) &&
 		s.cfg.TokenMode == normalizeTokenMode(tokenMode, customToken) &&
-		s.cfg.CustomToken == strings.TrimSpace(customToken)
+		s.cfg.CustomToken == strings.TrimSpace(customToken) &&
+		s.cfg.AuthServer == strings.TrimSpace(authServer)
 }
 
 func (s *Server) Close() error {
@@ -152,6 +167,9 @@ func normalizeConfig(cfg Config) Config {
 	}
 	if cfg.LookupShared == nil {
 		cfg.LookupShared = auth.ExportCredentials
+	}
+	if cfg.Logf == nil {
+		cfg.Logf = log.Printf
 	}
 	return cfg
 }

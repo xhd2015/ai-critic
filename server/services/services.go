@@ -1440,7 +1440,7 @@ func (m *Manager) reuseAuthHop(id string, def ServiceDefinition) (*authproxy.Ser
 	if hop == nil || hop.authProxy == nil || !hop.authProxy.Alive() {
 		return nil, nil
 	}
-	if !hop.authProxy.Matches(def.PortForward.Port, def.AuthUser, def.AuthTokenMode, def.AuthToken) {
+	if !hop.authProxy.Matches(def.PortForward.Port, def.AuthUser, def.AuthTokenMode, def.AuthToken, "") {
 		return nil, nil
 	}
 	return hop.authProxy, nil

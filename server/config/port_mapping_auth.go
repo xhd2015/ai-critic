@@ -30,6 +30,12 @@ type PortAuth struct {
 	TokenMode string `json:"tokenMode,omitempty"`
 	User      string `json:"user,omitempty"`
 	Token     string `json:"token,omitempty"`
+	// AuthServer outsources token verification: the hop asks this URL about a
+	// token instead of comparing it against one stored here.
+	AuthServer string `json:"authServer,omitempty"`
+	// AuthServerSecretFile is read where the hop runs; the file's contents are
+	// presented as the verifier's service secret.
+	AuthServerSecretFile string `json:"authServerSecretFile,omitempty"`
 }
 
 // Public returns a copy safe for GET /api/ports (no token).
@@ -43,11 +49,13 @@ func (a PortAuth) Public() *PortAuth {
 }
 
 type portAuthJSON struct {
-	Required  bool   `json:"required"`
-	Ephemeral bool   `json:"ephemeral,omitempty"`
-	TokenMode string `json:"tokenMode,omitempty"`
-	User      string `json:"user,omitempty"`
-	Token     string `json:"token,omitempty"`
+	Required             bool   `json:"required"`
+	Ephemeral            bool   `json:"ephemeral,omitempty"`
+	TokenMode            string `json:"tokenMode,omitempty"`
+	User                 string `json:"user,omitempty"`
+	Token                string `json:"token,omitempty"`
+	AuthServer           string `json:"authServer,omitempty"`
+	AuthServerSecretFile string `json:"authServerSecretFile,omitempty"`
 }
 
 // UnmarshalJSON accepts the nested shape and the previous flat requireAuth fields.
@@ -57,11 +65,13 @@ func (a *PortAuth) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*a = PortAuth{
-		Required:  w.Required,
-		Ephemeral: w.Ephemeral,
-		TokenMode: w.TokenMode,
-		User:      w.User,
-		Token:     w.Token,
+		Required:             w.Required,
+		Ephemeral:            w.Ephemeral,
+		TokenMode:            w.TokenMode,
+		User:                 w.User,
+		Token:                w.Token,
+		AuthServer:           w.AuthServer,
+		AuthServerSecretFile: w.AuthServerSecretFile,
 	}
 	if a.Required {
 		return nil

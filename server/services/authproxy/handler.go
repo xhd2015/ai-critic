@@ -26,6 +26,8 @@ var expiredHTML string
 type handler struct {
 	cfg   Config
 	proxy *httputil.ReverseProxy
+	// ext is the external verifier, nil for a mapping that checks tokens here.
+	ext *externalAuth
 }
 
 func newHandler(cfg Config, backend *url.URL) (http.Handler, error) {
@@ -35,6 +37,9 @@ func newHandler(cfg Config, backend *url.URL) (http.Handler, error) {
 	}
 	mux := http.NewServeMux()
 	h := &handler{cfg: cfg, proxy: proxy}
+	if strings.TrimSpace(cfg.AuthServer) != "" {
+		h.ext = newExternalAuth(cfg)
+	}
 	mux.HandleFunc(loginPath, h.handleLogin)
 	mux.HandleFunc(expiredPath, h.handleExpired)
 	mux.HandleFunc("/", h.handleProxy)
@@ -47,12 +52,25 @@ func (h *handler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		serveHTML(w, http.StatusOK, loginHTML)
 		return
 	case http.MethodPost:
-		username, token, err := readLoginCredentials(r)
+		username, token, err := readLoginCredentials(r, h.ext != nil)
 		if err != nil {
 			h.loginFailure(w, r, "Username and token are required")
 			return
 		}
-		if !h.cfg.userOK(username) || !h.cfg.tokenOK(token) {
+		if h.ext != nil {
+			verdict, verifyErr := h.ext.verify(r.Context(), token)
+			if verifyErr != nil {
+				h.loginFailure(w, r, "Token verification is unavailable")
+				return
+			}
+			if !verdict.Valid {
+				h.loginFailure(w, r, "Invalid or expired token")
+				return
+			}
+			if user := strings.TrimSpace(verdict.User); user != "" {
+				username = user
+			}
+		} else if !h.cfg.userOK(username) || !h.cfg.tokenOK(token) {
 			h.loginFailure(w, r, "Invalid username or token")
 			return
 		}
@@ -85,8 +103,13 @@ func (h *handler) handleProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state, sess := h.authState(r)
+	state, sess, user := h.authState(r)
 	switch state {
+	case authUnavailable:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "token verification unavailable"})
+		return
 	case authMissing, authExpired:
 		h.reject(w, r, authMissing)
 		return
@@ -97,6 +120,14 @@ func (h *handler) handleProxy(w http.ResponseWriter, r *http.Request) {
 
 	if sess != nil {
 		_ = h.refreshCookie(w, r, *sess)
+	}
+
+	// The identity the upstream may see is the one an external verifier named.
+	// A locally checked token says "allowed" but not "who", and the login form's
+	// username is whatever was typed, so neither is forwarded as a user.
+	r.Header.Del(UserHeader)
+	if h.ext != nil && user != "" {
+		r.Header.Set(UserHeader, user)
 	}
 
 	// A bearer token consumed by the mapping gate is not an application credential.
@@ -114,36 +145,56 @@ const (
 	authMissing
 	authExpired
 	authWrong
+	// authUnavailable is "could not ask", which is not "no": a verifier that
+	// cannot be reached must never read as an open door.
+	authUnavailable
 )
 
-func (h *handler) authState(r *http.Request) (authState, *session) {
+func (h *handler) authState(r *http.Request) (authState, *session, string) {
 	if token := bearerToken(r); token != "" {
-		if h.cfg.tokenOK(token) {
-			return authOK, nil
+		if h.ext != nil {
+			verdict, err := h.ext.verify(r.Context(), token)
+			if err != nil {
+				h.cfg.Logf("external auth: %v", err)
+				return authUnavailable, nil, ""
+			}
+			if !verdict.Valid {
+				return authWrong, nil, ""
+			}
+			return authOK, nil, strings.TrimSpace(verdict.User)
 		}
-		return authWrong, nil
+		if h.cfg.tokenOK(token) {
+			return authOK, nil, ""
+		}
+		return authWrong, nil, ""
 	}
 
 	cookie, err := r.Cookie(h.cfg.CookieName)
 	if err != nil || strings.TrimSpace(cookie.Value) == "" {
-		return authMissing, nil
+		return authMissing, nil, ""
 	}
 
 	sess, err := decodeSession(h.cfg.Secret, cookie.Value)
 	if err != nil {
-		return authWrong, nil
+		return authWrong, nil, ""
 	}
 	now := h.cfg.Now()
 	if sess.expiredAt(now) {
-		return authExpired, nil
+		return authExpired, nil, ""
 	}
 	if h.cfg.AuthUser != "" && sess.User != h.cfg.AuthUser {
-		return authWrong, nil
+		return authWrong, nil, ""
+	}
+	if h.ext != nil {
+		// The cookie was minted after an external verification. Its token
+		// fingerprint cannot be re-verified (the token is not in the cookie),
+		// so the session stands until it expires.
+		return authOK, sess, sess.User
 	}
 	if !h.cfg.fingerprintOK(sess.TokenFP) {
-		return authWrong, nil
+		return authWrong, nil, ""
 	}
-	return authOK, sess
+	return authOK, sess, sess.User
 }
 
 func (h *handler) reject(w http.ResponseWriter, r *http.Request, state authState) {
@@ -211,7 +262,9 @@ func (h *handler) refreshCookie(w http.ResponseWriter, r *http.Request, sess ses
 	return nil
 }
 
-func readLoginCredentials(r *http.Request) (string, string, error) {
+// readLoginCredentials reads the login form. When the token is verified
+// elsewhere the username is optional: the verifier names the user.
+func readLoginCredentials(r *http.Request, userOptional bool) (string, string, error) {
 	contentType := r.Header.Get("Content-Type")
 	if strings.Contains(contentType, "application/json") {
 		var req struct {
@@ -227,7 +280,7 @@ func readLoginCredentials(r *http.Request) (string, string, error) {
 			token = strings.TrimSpace(req.Password)
 		}
 		user := strings.TrimSpace(req.Username)
-		if user == "" || token == "" {
+		if token == "" || (user == "" && !userOptional) {
 			return "", "", io.ErrUnexpectedEOF
 		}
 		return user, token, nil
@@ -240,7 +293,7 @@ func readLoginCredentials(r *http.Request) (string, string, error) {
 	if token == "" {
 		token = strings.TrimSpace(r.Form.Get("password"))
 	}
-	if user == "" || token == "" {
+	if token == "" || (user == "" && !userOptional) {
 		return "", "", io.ErrUnexpectedEOF
 	}
 	return user, token, nil
