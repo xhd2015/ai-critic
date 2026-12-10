@@ -125,7 +125,7 @@ func (m *Manager) Start(c Client, logFn func(string)) error {
 	}
 	log("xray binary: " + xrayPath)
 
-	data, err := xrayConfigFor(vmess, c.HTTPPort, c.SocksPort)
+	data, err := xrayConfigFor(vmess, c.HTTPPort, c.SocksPort, c.PacDomains)
 	if err != nil {
 		m.recordErr(c.ID, err)
 		return err

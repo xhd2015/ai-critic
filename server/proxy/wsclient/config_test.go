@@ -192,7 +192,7 @@ func TestParseVMessLinkErrors(t *testing.T) {
 
 func TestXrayConfigFor(t *testing.T) {
 	p := &VMessParams{Host: "ws.example.com", Port: "443", UUID: "uuid-1", Network: "ws", Path: "/ws", TLS: "tls"}
-	data, err := xrayConfigFor(p, 10809, 10808)
+	data, err := xrayConfigFor(p, 10809, 10808, nil)
 	if err != nil {
 		t.Fatalf("xrayConfigFor: %v", err)
 	}
@@ -228,10 +228,10 @@ func TestXrayConfigFor(t *testing.T) {
 }
 
 func TestXrayConfigForRejectsIncomplete(t *testing.T) {
-	if _, err := xrayConfigFor(nil, 1, 2); err == nil {
+	if _, err := xrayConfigFor(nil, 1, 2, nil); err == nil {
 		t.Fatal("nil params must fail")
 	}
-	if _, err := xrayConfigFor(&VMessParams{Host: ""}, 1, 2); err == nil {
+	if _, err := xrayConfigFor(&VMessParams{Host: ""}, 1, 2, nil); err == nil {
 		t.Fatal("missing host must fail")
 	}
 }

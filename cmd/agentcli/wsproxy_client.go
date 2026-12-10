@@ -25,6 +25,15 @@ Subcommands:
       [--http-port P] [--socks-port P] [--auto-start] [--pac-domain D]…
       Add a client. --server points at the serving ai-critic instance.
 
+      --pac-domain D (repeatable, or comma-separated) lists the domains that
+      go through the tunnel. Everything else is proxied straight out through
+      the local network, inside the client itself — so the client can be set
+      as a system-wide HTTP proxy and used by curl, git and the browser alike,
+      with no PAC file. Applies to the routing rules AND the generated PAC.
+      Omit it to tunnel every target (the pre-split behaviour).
+      Pass the bare domain: an xray "domain:" rule already matches subdomains,
+      so foo.example.com or a *.example.com form is normalized for you.
+
   remove --name NAME
       Delete a client (stops it first).
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/xhd2015/ai-critic/server/proxy/wsproxy"
 )
@@ -13,7 +14,13 @@ import (
 // xrayConfigFor renders the xray config for one client: HTTP + SOCKS inbounds
 // both routing to the VMess/WS outbound. It mirrors the CLI's sidecar config so
 // a hand-started client and a service-managed one behave identically.
-func xrayConfigFor(p *VMessParams, httpPort, socksPort int) ([]byte, error) {
+//
+// tunnelDomains splits the traffic in-process: a request for one of those
+// domains goes through the tunnel, everything else leaves through the "direct"
+// freedom outbound. That is what lets the client be used as a plain system-wide
+// HTTP proxy without a PAC file — the proxy itself decides per request.
+// An empty list keeps the old behaviour (every target tunnelled).
+func xrayConfigFor(p *VMessParams, httpPort, socksPort int, tunnelDomains []string) ([]byte, error) {
 	if p == nil {
 		return nil, fmt.Errorf("nil vmess params")
 	}
@@ -94,12 +101,72 @@ func xrayConfigFor(p *VMessParams, httpPort, socksPort int) ([]byte, error) {
 		},
 		"routing": map[string]any{
 			"domainStrategy": "AsIs",
-			"rules": []map[string]any{
-				{"type": "field", "network": "tcp,udp", "outboundTag": "vmess-ws"},
-			},
+			"rules":          routingRules(tunnelDomains),
 		},
 	}
 	return json.MarshalIndent(cfg, "", "  ")
+}
+
+// localBypassCIDRs are never tunnelled, whatever the domain list says. A
+// system-wide proxy must not swallow the host's own loopback services (the
+// ai-critic API, a local dev server) or mDNS names, and it must not try to
+// resolve link-local IPv6 through a remote exit.
+var localBypassCIDRs = []string{"127.0.0.0/8", "::1/128"}
+
+// routingRules builds the client's split-routing table.
+//
+// Order matters: the loopback bypass runs first so a local service is reachable
+// even when the caller fanned every request into this proxy, then the tunnel
+// allow-list, then a catch-all that leaves through "direct". With no tunnel
+// domains the old single rule is emitted unchanged, so an existing client that
+// tunnels everything keeps working.
+func routingRules(tunnelDomains []string) []map[string]any {
+	domains := normalizeTunnelDomains(tunnelDomains)
+	if len(domains) == 0 {
+		return []map[string]any{
+			{"type": "field", "network": "tcp,udp", "outboundTag": outboundTunnel},
+		}
+	}
+	// xray's "domain:" prefix matches the apex and every subdomain, so callers
+	// may pass either foo.com or *.foo.com; normalizeTunnelDomains strips the
+	// glob and the prefix is added here.
+	patterns := make([]string, 0, len(domains))
+	for _, d := range domains {
+		patterns = append(patterns, "domain:"+d)
+	}
+	return []map[string]any{
+		{"type": "field", "ip": localBypassCIDRs, "outboundTag": outboundDirect},
+		{"type": "field", "domain": patterns, "outboundTag": outboundTunnel},
+		{"type": "field", "network": "tcp,udp", "outboundTag": outboundDirect},
+	}
+}
+
+const (
+	outboundTunnel = "vmess-ws"
+	outboundDirect = "direct"
+)
+
+// normalizeTunnelDomains lowercases, strips a leading "*." glob and a leading
+// "domain:" prefix, then de-duplicates while preserving order.
+//
+// The glob strip is load-bearing: xray's "domain:foo.com" already matches every
+// subdomain, but "domain:*.foo.com" matches nothing — the same trap that made
+// bare domains the correct spelling in the PAC generator.
+func normalizeTunnelDomains(in []string) []string {
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		d := strings.ToLower(strings.TrimSpace(raw))
+		d = strings.TrimPrefix(d, "domain:")
+		d = strings.TrimPrefix(d, "*.")
+		d = strings.TrimPrefix(d, ".")
+		if d == "" || seen[d] {
+			continue
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	return out
 }
 
 // portOf keeps the port numeric in JSON when it is a plain number, matching the

@@ -57,8 +57,10 @@ type Client struct {
 
 	// AutoStart brings this client up with the server process.
 	AutoStart bool `json:"auto_start,omitempty"`
-	// PacDomains are the domains routed through the tunnel in the generated
-	// PAC script. Empty means "every host".
+	// PacDomains are the domains routed through the tunnel. They drive BOTH the
+	// client's own xray routing (so the local proxy can be used system-wide
+	// without a PAC file) and the optional generated PAC script. Empty means
+	// "every host", which keeps the pre-split behaviour.
 	PacDomains []string `json:"pac_domains,omitempty"`
 }
 
