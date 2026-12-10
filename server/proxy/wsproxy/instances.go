@@ -47,6 +47,25 @@ type Instance struct {
 	PublicURL string `json:"public_url,omitempty"`
 	// Legacy marks the instance migrated from the single-instance config.
 	Legacy bool `json:"legacy,omitempty"`
+
+	// AllowCIDRs lists the target IP ranges this instance may reach. xray's
+	// freedom outbound blocks private/reserved ranges by default when the
+	// traffic comes from a VMess inbound (SSRF guard); a non-empty list emits
+	// finalRules "allow" entries for exactly these ranges. Empty keeps the
+	// upstream default (private targets blocked).
+	AllowCIDRs []string `json:"allow_cidrs,omitempty"`
+	// AllowPrivate is the coarse preset: when true, the RFC1918/CGNAT/fake-IP
+	// ranges in privateAllowCIDRs are allowed. Explicit AllowCIDRs entries are
+	// unioned with the preset rather than replacing it.
+	AllowPrivate bool `json:"allow_private,omitempty"`
+	// DetectCIDRHosts are hostnames resolved on THIS host at start time to
+	// derive allow CIDRs. Resolution must happen server-side: a client-side
+	// lookup can be poisoned by a local fake-IP TUN and yield unroutable
+	// answers.
+	DetectCIDRHosts []string `json:"detect_cidr_hosts,omitempty"`
+	// ResolvedCIDRs is runtime cache: the CIDRs derived from DetectCIDRHosts
+	// at the last start. Overwritten on every start; never authoritative.
+	ResolvedCIDRs []string `json:"resolved_cidrs,omitempty"`
 }
 
 func instancesPath() string {

@@ -81,10 +81,22 @@ func generateXrayConfigFor(rt *instanceRuntime) error {
 			},
 		}
 	} else {
+		// freedom settings stay empty unless the instance opts into reaching
+		// private targets. xray blocks private/reserved ranges by default for
+		// traffic arriving on a VMess inbound; finalRules "allow" entries are
+		// the documented way to reach an intranet service.
+		settings := map[string]any{}
+		if allow := resolveAllowCIDRs(rt.inst); len(allow) > 0 {
+			settings["finalRules"] = []map[string]any{{
+				"action":  "allow",
+				"network": "tcp",
+				"ip":      allow,
+			}}
+		}
 		outbound = xrayOutbound{
 			Tag:      xrayOutboundDirect,
 			Protocol: "freedom",
-			Settings: map[string]any{},
+			Settings: settings,
 		}
 	}
 
@@ -238,11 +250,20 @@ func (m *Manager) StartInstanceWithLog(id string, logFn func(string)) error {
 	if inst == nil {
 		return fmt.Errorf("instance %q not found", id)
 	}
+	// Resolve --detect-cidr-from-host hostnames before the xray config is
+	// generated: finalRules are static JSON, so detection happens here, at
+	// start time, using this host's resolver.
+	if err := applyDetectedCIDRs(inst, log); err != nil {
+		return err
+	}
 	rt, err := m.runtimeFor(inst)
 	if err != nil {
 		return err
 	}
 	log(fmt.Sprintf("instance %s: backend %s, listen :%d", inst.ID, backendLabel(inst), rt.port))
+	if allow := resolveAllowCIDRs(inst); len(allow) > 0 {
+		log("allow targets: " + strings.Join(allow, ", "))
+	}
 
 	log("ensure xray binary…")
 	if err := m.startXrayFor(rt); err != nil {

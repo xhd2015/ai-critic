@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 
@@ -154,7 +155,18 @@ func wsproxyInstancesStartStop(getClient func() (*client.Client, error), args []
 	if err != nil {
 		return err
 	}
-	req, err := c.NewRequest("POST", "/api/ws-proxy/instances/"+name+"/"+action, nil)
+	var body io.Reader
+	if action == "start" {
+		payload, changed, err := allowPayloadFromArgs(args)
+		if err != nil {
+			return err
+		}
+		if changed {
+			data, _ := json.Marshal(payload)
+			body = bytes.NewReader(data)
+		}
+	}
+	req, err := c.NewRequest("POST", "/api/ws-proxy/instances/"+name+"/"+action, body)
 	if err != nil {
 		return err
 	}
@@ -167,8 +179,81 @@ func wsproxyInstancesStartStop(getClient func() (*client.Client, error), args []
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s failed: %s", action, strings.TrimSpace(string(data)))
 	}
+	if action == "start" {
+		var out struct {
+			Instance struct {
+				AllowPrivate    bool     `json:"allow_private"`
+				AllowCIDRs      []string `json:"allow_cidrs"`
+				DetectCIDRHosts []string `json:"detect_cidr_hosts"`
+				ResolvedCIDRs   []string `json:"resolved_cidrs"`
+			} `json:"instance"`
+		}
+		if err := json.Unmarshal(data, &out); err == nil {
+			inst := out.Instance
+			if len(inst.ResolvedCIDRs) > 0 {
+				fmt.Printf("resolved allow CIDRs: %s\n", strings.Join(inst.ResolvedCIDRs, ", "))
+			}
+			if inst.AllowPrivate {
+				fmt.Println("allow private ranges: on")
+			}
+			if len(inst.AllowCIDRs) > 0 {
+				fmt.Printf("explicit allow CIDRs: %s\n", strings.Join(inst.AllowCIDRs, ", "))
+			}
+			if !inst.AllowPrivate && len(inst.AllowCIDRs) == 0 && len(inst.ResolvedCIDRs) == 0 {
+				fmt.Println("allow targets: none (private targets blocked)")
+			}
+		}
+	}
 	fmt.Printf("%s: %s done\n", name, action)
 	return nil
+}
+
+// allowPayload is the start request body carrying allow-list overrides.
+type allowPayload struct {
+	AllowPrivate    *bool    `json:"allow_private,omitempty"`
+	AllowCIDRs      []string `json:"allow_cidrs,omitempty"`
+	DetectCIDRHosts []string `json:"detect_cidr_hosts,omitempty"`
+	ResetAllow      *bool    `json:"reset_allow,omitempty"`
+}
+
+// allowPayloadFromArgs reads the repeatable allow flags. changed reports
+// whether the caller supplied any of them, so a plain `istart --name X` keeps
+// sending an empty body and preserves what the instance already stores.
+func allowPayloadFromArgs(args []string) (allowPayload, bool, error) {
+	var p allowPayload
+	changed := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--allow-private":
+			v := true
+			p.AllowPrivate = &v
+			changed = true
+		case "--no-allow-private":
+			v := false
+			p.AllowPrivate = &v
+			changed = true
+		case "--reset-allow":
+			v := true
+			p.ResetAllow = &v
+			changed = true
+		case "--allow-cidr", "--detect-cidr-from-host":
+			if i+1 >= len(args) {
+				return p, false, fmt.Errorf("%s requires a value", args[i])
+			}
+			val := args[i+1]
+			i++
+			if args[i-1] == "--allow-cidr" {
+				if _, _, err := net.ParseCIDR(val); err != nil {
+					return p, false, fmt.Errorf("invalid CIDR %q", val)
+				}
+				p.AllowCIDRs = append(p.AllowCIDRs, val)
+			} else {
+				p.DetectCIDRHosts = append(p.DetectCIDRHosts, val)
+			}
+			changed = true
+		}
+	}
+	return p, changed, nil
 }
 
 func flagValue(args []string, name string) string {

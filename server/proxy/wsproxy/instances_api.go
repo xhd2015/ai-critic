@@ -2,6 +2,7 @@ package wsproxy
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -290,17 +291,65 @@ func handleDeleteInstance(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleStartInstance(w http.ResponseWriter, r *http.Request) {
-	inst, _, err := loadInstanceFromPath(r)
+	inst, instances, err := loadInstanceFromPath(r)
 	if err != nil {
 		writeInstanceErr(w, http.StatusNotFound, err.Error())
 		return
+	}
+	// Optional allow-list overrides, applied before the start regenerates the
+	// xray config. Omitted fields keep whatever the instance already stores.
+	if r.Body != nil {
+		var req struct {
+			AllowPrivate    *bool    `json:"allow_private"`
+			AllowCIDRs      []string `json:"allow_cidrs"`
+			DetectCIDRHosts []string `json:"detect_cidr_hosts"`
+			ResetAllow      *bool    `json:"reset_allow"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+			writeInstanceErr(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		changed := false
+		if req.ResetAllow != nil && *req.ResetAllow {
+			inst.AllowPrivate = false
+			inst.AllowCIDRs = nil
+			inst.DetectCIDRHosts = nil
+			inst.ResolvedCIDRs = nil
+			changed = true
+		}
+		if req.AllowPrivate != nil {
+			inst.AllowPrivate = *req.AllowPrivate
+			changed = true
+		}
+		if req.AllowCIDRs != nil {
+			if err := ValidateAllowCIDRs(req.AllowCIDRs); err != nil {
+				writeInstanceErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			inst.AllowCIDRs = normalizeCIDRs(req.AllowCIDRs)
+			changed = true
+		}
+		if req.DetectCIDRHosts != nil {
+			inst.DetectCIDRHosts = normalizeHostList(req.DetectCIDRHosts)
+			changed = true
+		}
+		if changed {
+			_, idx := FindInstance(instances, inst.ID)
+			if idx >= 0 {
+				instances[idx] = *inst
+			}
+			if err := SaveInstances(instances); err != nil {
+				writeInstanceErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
 	}
 	if err := GetManager().StartInstance(inst.ID); err != nil {
 		writeInstanceErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	instances, _ := LoadInstances()
-	fresh, _ := FindInstance(instances, inst.ID)
+	reloaded, _ := LoadInstances()
+	fresh, _ := FindInstance(reloaded, inst.ID)
 	writeJSON(w, map[string]interface{}{"instance": fresh})
 }
 

@@ -48,8 +48,28 @@ Subcommands:
   add --name NAME --backend self|http://host:port --subdomain SUB
       Add an instance; backend self = this server egresses directly.
   remove --name NAME
-  istart --name NAME / istop --name NAME
+  istart --name NAME [allow options] / istop --name NAME
       Start/stop one instance without touching the others.
+
+      Allow options control which target IP ranges this instance may reach.
+      xray blocks private/reserved targets by default when the traffic comes
+      from a VMess inbound (SSRF guard), so reaching an intranet service
+      requires an explicit allow list here.
+
+        --allow-private            Allow the built-in preset: RFC1918, CGNAT
+                                   (100.64.0.0/10 — where this corp intranet
+                                   lives) and fake-IP (198.18.0.0/15).
+        --no-allow-private         Turn the preset back off.
+        --allow-cidr CIDR          Repeatable. Explicit range for exact control.
+        --detect-cidr-from-host H  Repeatable. Resolve H on the SERVER at start
+                                   time and allow each answered IPv4 as /24.
+                                   Resolution happens server-side on purpose: a
+                                   client-side lookup can be poisoned by a local
+                                   fake-IP TUN and yield unroutable answers.
+        --reset-allow              Clear every allow setting before applying.
+
+      Flags accumulate: passing --allow-private together with repeated
+      --detect-cidr-from-host values allows the preset plus the detected /24s.
   doctor [--try-url URL]
       Diagnose server and client proxy health. Default fetch test uses
       https://www.google.com through the VMess path.
