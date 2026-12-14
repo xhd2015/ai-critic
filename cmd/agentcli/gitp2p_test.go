@@ -140,3 +140,45 @@ func TestIsExitErrorCarriesCode(t *testing.T) {
 		t.Fatal("plain error must not be an ExitError")
 	}
 }
+
+func TestGitP2PSyncFlagParsing(t *testing.T) {
+	cases := [][]string{
+		{"sync", "--local", "/a", "--remote", "/b"},
+		{"--local", "/a", "--remote", "/b", "sync", "--dry-run"},
+		{"sync", "--local=/a", "--remote=/b", "--exclude", "artifacts/", "--exclude", "dist/", "--max-mb", "128", "--json"},
+	}
+	for _, args := range cases {
+		parsed, err := parseGitP2PArgs(args)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if parsed.Action != "sync" || parsed.Local != "/a" || parsed.Remote != "/b" {
+			t.Fatalf("%v: parsed = %+v", args, parsed)
+		}
+	}
+	parsed, err := parseGitP2PArgs(cases[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Excludes) != 2 || parsed.Excludes[0] != "artifacts/" || !parsed.JSON || parsed.MaxMB != 128 {
+		t.Fatalf("parsed = %+v", parsed)
+	}
+
+	withDry := cases[1]
+	parsed, err = parseGitP2PArgs(withDry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !parsed.DryRun {
+		t.Fatalf("dry-run not parsed: %+v", parsed)
+	}
+}
+
+func TestGitP2PRejectsUnknownAction(t *testing.T) {
+	if _, err := parseGitP2PArgs([]string{"--local", "/a", "--remote", "/b", "push"}); err == nil {
+		t.Fatal("expected an error for an unknown action")
+	}
+	if _, err := parseGitP2PArgs([]string{"--local", "/a", "--remote", "/b"}); err == nil {
+		t.Fatal("expected an error when no action is given")
+	}
+}
