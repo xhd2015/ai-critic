@@ -98,7 +98,7 @@ func authorizeAndSettle(t *testing.T, mux *http.ServeMux, m *Manager) StatusResp
 
 func TestAuthorizeEndpointReturnsGranted(t *testing.T) {
 	mux, m := newTestMux(t)
-	m.probe = func(string) error { return nil } // the user answered
+	m.probe = func(string) bool { return false } // the user answered
 	m.runHelp = func(context.Context, []Target) error { return nil }
 
 	resp := authorizeAndSettle(t, mux, m)
@@ -112,9 +112,7 @@ func TestAuthorizeEndpointReturnsGranted(t *testing.T) {
 
 func TestAuthorizeEndpointReportsStillDenied(t *testing.T) {
 	mux, m := newTestMux(t)
-	m.probe = func(path string) error {
-		return &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}
-	}
+	m.probe = func(string) bool { return true }
 	m.runHelp = func(context.Context, []Target) error { return nil }
 
 	// A refused prompt is not an HTTP error: the UI needs the state, not a 500.
@@ -129,9 +127,7 @@ func TestAuthorizeEndpointReportsStillDenied(t *testing.T) {
 
 func TestAuthorizeTimeoutIsADecisionNotAFailure(t *testing.T) {
 	mux, m := newTestMux(t)
-	m.probe = func(path string) error {
-		return &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}
-	}
+	m.probe = func(string) bool { return true }
 	m.runHelp = func(context.Context, []Target) error { return errHelperTimedOut }
 
 	resp := authorizeAndSettle(t, mux, m)
@@ -183,9 +179,7 @@ func TestPromptPossibleTracksRecordedDecision(t *testing.T) {
 
 	// Recorded refusal: macOS now answers silently (authReason=5, no prompt), so
 	// offering "Authorize once" again would only waste the hold timeout.
-	m.probe = func(path string) error {
-		return &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}
-	}
+	m.probe = func(string) bool { return true }
 	m.runHelp = func(context.Context, []Target) error { return nil }
 	authorizeAndSettle(t, mux, m)
 

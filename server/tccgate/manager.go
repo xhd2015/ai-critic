@@ -51,7 +51,7 @@ func New(home string, store *Store) *Manager {
 		store:   store,
 		home:    home,
 		targets: Targets(home),
-		probe:   ReadDirCheck,
+		probe:   ProbeCheckFunc,
 	}
 }
 

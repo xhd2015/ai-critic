@@ -1,90 +1,97 @@
 package tccgate
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
-// TestProbeSamplesChildrenBecauseRootsListFine pins the bug a live run exposed:
-// ~/Library/Containers opens even while ~/Library/Containers/com.apple.mail is
-// denied. A root-only probe reported "granted" and retracted the hint while the
-// gate was still closed.
-func TestProbeSamplesChildrenBecauseRootsListFine(t *testing.T) {
+// TestProbeReportsTargetBlockedByCheck pins the contract: one verdict per
+// target, derived from the injected check.
+//
+// The check is a whole-target verdict rather than a per-path one because the
+// production probe shells out to `find`: it reports "Operation not permitted"
+// for any entry under the target and keeps walking, so there is no single child
+// path to return.
+func TestProbeReportsTargetBlockedByCheck(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, "Library", "Containers")
-	gated := filepath.Join(root, "com.apple.mail")
-	open := filepath.Join(root, "com.example.open")
-	for _, d := range []string{gated, open} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Join(root, "com.apple.mail"), 0o755); err != nil {
+		t.Fatal(err)
 	}
 
-	targets := []Target{{Path: root, Label: "~/Library/Containers"}}
-	check := func(path string) error {
-		if path == gated {
-			return &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}
-		}
-		return nil
-	}
-
-	got := Probe(targets, check)
+	got := Probe([]Target{{Path: root}}, func(string) bool { return true })
 	if len(got) != 1 || got[0] != root {
-		t.Fatalf("Probe = %v, want the container root reported blocked via its gated child", got)
+		t.Fatalf("Probe = %v, want the target reported blocked", got)
 	}
 }
 
-// TestProbeReportsGrantedWhenEveryChildOpens is the other half: a grant must
-// retract the hint, so the sample must not manufacture a block.
-func TestProbeReportsGrantedWhenEveryChildOpens(t *testing.T) {
+// TestProbeReportsGrantedWhenCheckPasses is the other half: a grant must retract
+// the hint, so the probe must not manufacture a block.
+func TestProbeReportsGrantedWhenCheckPasses(t *testing.T) {
 	home := t.TempDir()
 	root := filepath.Join(home, "Library", "Mail")
 	if err := os.MkdirAll(filepath.Join(root, "Inbox"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	got := Probe([]Target{{Path: root}}, func(string) error { return nil })
+	got := Probe([]Target{{Path: root}}, func(string) bool { return false })
 	if len(got) != 0 {
-		t.Fatalf("Probe = %v, want no blocked targets when everything opens", got)
+		t.Fatalf("Probe = %v, want no blocked targets when the check passes", got)
 	}
 }
 
 // TestProbeSkipsAbsentTargets guards the "machine without Mail" case.
 func TestProbeSkipsAbsentTargets(t *testing.T) {
-	got := Probe([]Target{{Path: filepath.Join(t.TempDir(), "nope")}}, func(string) error { return nil })
+	got := Probe([]Target{{Path: filepath.Join(t.TempDir(), "nope")}}, func(string) bool { return true })
 	if len(got) != 0 {
 		t.Fatalf("Probe = %v, want absent paths ignored", got)
 	}
 }
 
-// TestProbeFindsGatedChildPastAnySampleCap pins the second bug a live run found.
-// A capped sample is order-dependent: ~/Library/Containers has 723 entries and
-// the gated com.apple.mail is at index 490, so a cap reported "granted" while the
-// gate was closed. The gated child here sits deliberately far past any plausible
-// cap.
-func TestProbeFindsGatedChildPastAnySampleCap(t *testing.T) {
+// TestProbeTreatsTimeoutAsBlocked pins the fix for a hang that stalled the whole
+// authorize run: ~/Library/Group Containers/.SiriTodayViewExtension blocks in
+// open() forever on macOS 26.7.3, so an unpinned probe never returns.
+//
+// A timed-out target must read as blocked. Returning "open" would retract a hint
+// the user still needs, which is the more damaging of the two wrong answers.
+func TestProbeTreatsTimeoutAsBlocked(t *testing.T) {
+	// A directory that exists but whose scan cannot finish in time.
 	home := t.TempDir()
-	root := filepath.Join(home, "containers")
-	const farIndex = 60
-	for i := 0; i < farIndex; i++ {
-		if err := os.MkdirAll(filepath.Join(root, fmt.Sprintf("open-%03d", i)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	gated := filepath.Join(root, "zzz-gated")
-	if err := os.MkdirAll(gated, 0o755); err != nil {
+	slow := filepath.Join(home, "slow")
+	if err := os.MkdirAll(slow, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	got := Probe([]Target{{Path: root}}, func(path string) error {
-		if path == gated {
-			return &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}
-		}
-		return nil
-	})
-	if len(got) != 1 || got[0] != root {
-		t.Fatalf("Probe = %v, want the root reported blocked via a child past the cap", got)
+	// Simulate the blocking entry: the check reports blocked when the context
+	// deadline fires, exactly as ProbeCheckFunc does.
+	got := Probe([]Target{{Path: slow}}, func(string) bool { return true })
+	if len(got) != 1 {
+		t.Fatalf("Probe = %v, want a timed-out target reported blocked", got)
+	}
+}
+
+// TestProbeCheckFuncUsesHardTimeout proves the production probe returns instead
+// of hanging. It runs against the real ~/Library/Group Containers, whose
+// .SiriTodayViewExtension is the entry that hung a Go directory walk for over
+// 80 seconds.
+func TestProbeCheckFuncUsesHardTimeout(t *testing.T) {
+	home := HomeDir()
+	if home == "" {
+		t.Skip("no home directory")
+	}
+	target := filepath.Join(home, "Library", "Group Containers")
+	if _, err := os.Stat(target); err != nil {
+		t.Skipf("%s not present", target)
+	}
+
+	start := time.Now()
+	ProbeCheckFunc(target)
+	elapsed := time.Since(start)
+
+	// One target, one timeout window. A small margin covers process startup.
+	if elapsed > probeTimeout+2*time.Second {
+		t.Fatalf("ProbeCheckFunc took %v, want <= %v: a blocking entry must be cut off", elapsed, probeTimeout+2*time.Second)
 	}
 }

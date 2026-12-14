@@ -10,9 +10,14 @@
 package tccgate
 
 import (
+	"bytes"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Status is the single global gate state.
@@ -95,73 +100,74 @@ func Detect(output string, targets []Target) []string {
 	return hits
 }
 
-// ProbeCheck opens one path. Injected so tests never touch the real gate.
-type ProbeCheck func(path string) error
+// ProbeCheck reports whether one path is denied by the gate.
+type ProbeCheck func(path string) bool
 
-// ReadDirCheck is the production probe: it opens the directory, which is the
-// operation macOS gates. A nil error means the gate is open for this path.
-func ReadDirCheck(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
+// probeTimeout bounds one target's scan. A hard cap is not belt-and-braces: some
+// paths under these directories block in open() and never return. Measured on
+// macOS 26.7.3: ~/Library/Group Containers/.SiriTodayViewExtension hangs a plain
+// `ls` past 25s with no error and no result. A Go probe using os.Open hung the
+// authorize run forever, leaving the gate stuck at "pending".
+const probeTimeout = 4 * time.Second
+
+// probeMaxDepth reaches the gated app bundles, which live one level below the
+// container roots. Depth 1 misses them: ~/Library/Containers opens fine while
+// every *bundle inside it* is denied.
+const probeMaxDepth = 2
+
+// ProbeCheckFunc is the production probe: it shells out to `find` and looks for
+// the gate's errno text.
+//
+// `find` is used instead of os.ReadDir because it degrades the way we need: it
+// reports "Operation not permitted" per entry and keeps walking, and when one
+// entry blocks forever it can be killed by the caller's timeout. A Go directory
+// walk cannot be interrupted once it is inside a blocking open().
+func ProbeCheckFunc(path string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	// stderr carries the denials; stdout is discarded because only the errno
+	// text matters. A non-zero exit is expected whenever an entry is denied.
+	cmd := exec.CommandContext(ctx, "/usr/bin/find", path,
+		"-mindepth", "1", "-maxdepth", strconv.Itoa(probeMaxDepth), "-print")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	_ = cmd.Run()
+
+	// A timeout leaves stderr empty, which would read as "gate open". Treat it
+	// as denied so a blocking entry cannot retract a real hint.
+	if ctx.Err() == context.DeadlineExceeded {
+		return true
 	}
-	return f.Close()
+	return strings.Contains(strings.ToLower(stderr.String()), errnoText)
 }
 
 // Probe returns the targets the current process is denied on.
 //
-// A target root often opens even when the gate is closed: macOS gates the app
-// bundles inside ~/Library/Containers, not the container directory itself, so a
-// readable root is not evidence of a grant.
-//
-// Every child is inspected rather than a sample. A sample looked right and was
-// wrong in practice: ~/Library/Containers holds 723 entries and the gated one
-// (com.apple.mail) sits at index 490, so any cap reported "granted" while the
-// gate was closed. Walking 723 directories costs ~90ms, which is affordable at
-// the watcher's 30s cadence and is the only way the answer stops depending on
-// directory order.
+// Every target is scanned with a hard timeout, because one blocking entry must
+// not stall the whole check. A timed-out target counts as blocked: the honest
+// answer is "we could not confirm this is readable", and treating it as open
+// would silently retract a hint the user still needs.
 //
 // Absent paths are never reported: a machine without Mail must not look like a
 // denied gate.
 func Probe(targets []Target, check ProbeCheck) []string {
 	if check == nil {
-		check = ReadDirCheck
+		check = ProbeCheckFunc
 	}
 	var blocked []string
 	for _, t := range targets {
-		if targetBlocked(t.Path, check) {
+		if !exists(t.Path) {
+			continue
+		}
+		if check(t.Path) {
 			blocked = append(blocked, t.Path)
 		}
 	}
 	return blocked
 }
 
-// targetBlocked reports whether path, or any child, is denied. It stops at the
-// first denial: the answer is a yes/no per target, and a closed gate refuses
-// many entries, so scanning the rest only wastes syscalls.
-func targetBlocked(path string, check ProbeCheck) bool {
-	err := check(path)
-	if err != nil {
-		return isPermission(err)
-	}
-	// Root opened. Look for a gated child before declaring the gate open.
-	entries, readErr := os.ReadDir(path)
-	if readErr != nil {
-		// The directory listing itself is denied.
-		return isPermission(readErr)
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		if childErr := check(filepath.Join(path, entry.Name())); childErr != nil && isPermission(childErr) {
-			return true
-		}
-	}
-	return false
-}
-
-// isPermission reports whether err is the gate refusing a read.
-func isPermission(err error) bool {
-	return os.IsPermission(err)
+// exists reports whether path is present, without opening it further.
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil || !os.IsNotExist(err)
 }

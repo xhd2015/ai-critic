@@ -149,7 +149,7 @@ func TestAuthorizeReportsGrantedWhenProbePasses(t *testing.T) {
 	home := testHome(t)
 	store := NewStore(t.TempDir())
 	m := New(home, store)
-	m.probe = func(string) error { return nil }
+	m.probe = func(string) bool { return false }
 	m.runHelp = func(context.Context, []Target) error { return nil }
 
 	st, err := m.Authorize(context.Background())
@@ -165,9 +165,7 @@ func TestAuthorizeReportsDeclinedWhenProbeStillDenied(t *testing.T) {
 	home := testHome(t)
 	store := NewStore(t.TempDir())
 	m := New(home, store)
-	m.probe = func(path string) error {
-		return &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}
-	}
+	m.probe = func(string) bool { return true }
 	m.runHelp = func(context.Context, []Target) error { return nil }
 
 	st, err := m.Authorize(context.Background())
@@ -186,7 +184,7 @@ func TestAuthorizeReportsFailedWhenHelperErrors(t *testing.T) {
 	home := testHome(t)
 	store := NewStore(t.TempDir())
 	m := New(home, store)
-	m.probe = func(string) error { return nil }
+	m.probe = func(string) bool { return false }
 	m.runHelp = func(context.Context, []Target) error { return errors.New("helper exploded") }
 
 	st, err := m.Authorize(context.Background())
@@ -206,7 +204,7 @@ func TestAuthorizeRejectsConcurrentRun(t *testing.T) {
 	m := New(home, NewStore(t.TempDir()))
 	started := make(chan struct{})
 	release := make(chan struct{})
-	m.probe = func(string) error { return nil }
+	m.probe = func(string) bool { return false }
 	m.runHelp = func(context.Context, []Target) error {
 		close(started)
 		<-release

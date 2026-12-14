@@ -1,7 +1,6 @@
 package tccgate
 
 import (
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -99,7 +98,7 @@ func TestTapWriterIsSafeForConcurrentWrites(t *testing.T) {
 func TestPollOnceOpensGateWhenProbePasses(t *testing.T) {
 	m := New("/home/me", NewStore(t.TempDir()))
 	m.store.NoteBlocked([]string{"/home/me/Library/Mail"}) // start blocked
-	m.probe = func(string) error { return nil }
+	m.probe = func(string) bool { return false }
 
 	m.pollOnce()
 
@@ -111,9 +110,7 @@ func TestPollOnceOpensGateWhenProbePasses(t *testing.T) {
 func TestPollOnceLeavesPendingAlone(t *testing.T) {
 	m := New("/home/me", NewStore(t.TempDir()))
 	m.store.Begin() // an authorize run owns the state
-	m.probe = func(path string) error {
-		return &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}
-	}
+	m.probe = func(string) bool { return true }
 
 	m.pollOnce()
 
