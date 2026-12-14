@@ -32,6 +32,9 @@ Options:
   --user NAME   run the server-side probe as that user
   --exclude PAT skip this path prefix (repeatable); defaults: .build/ artifacts/
                 node_modules/ dist/
+  --force-match-local
+                (sync) overwrite the server checkout even when that discards
+                work only it had; the server backs it up first
   --dry-run     (sync) print the plan, change nothing
   --max-mb N    (sync) refuse payloads larger than N MiB (default 64)
   --json        machine-readable output (no ANSI)
@@ -44,9 +47,12 @@ nothing dials back to this machine.
 
 A sync never discards work that exists only on the server: it refuses unless the
 server's working tree is untouched, or holds exactly what a previous sync put
-there (refs/gitp2p/last-sync).
+there (refs/gitp2p/last-sync). --force-match-local overrides that refusal; the
+server then first creates a backup branch gitp2p-backup-<ts> plus a worktree in
+its temp directory holding the exact pre-sync content, and prints how to
+inspect, diff and restore it.
 
-Exit codes: status 0 identical, 2 different, 3 diverged, 1 error.
+Exit codes: status 0 identical, 2 different, 1 error.
              sync   0 synced or already in sync, 2 conflict, 1 error.
 
 Examples:
@@ -64,6 +70,7 @@ type gitP2PArgs struct {
 	Excludes []string
 	JSON     bool
 	DryRun   bool
+	Force    bool
 	MaxMB    int
 }
 
@@ -78,6 +85,7 @@ func parseGitP2PArgs(args []string) (gitP2PArgs, error) {
 		StringSlice("--exclude", &out.Excludes).
 		Bool("--json", &out.JSON).
 		Bool("--dry-run", &out.DryRun).
+		Bool("--force-match-local", &out.Force).
 		Int("--max-mb", &out.MaxMB).
 		HelpFunc("-h,--help", func() { fmt.Print(gitp2pHelp) }).
 		HelpNoExit().
@@ -143,45 +151,113 @@ func runGitP2P(resolve func() (*client.Client, error), args []string) error {
 }
 
 func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
-	res, err := gitp2p.Status(context.Background(), gitp2p.Options{
-		Local:   parsed.Local,
-		Remote:  parsed.Remote,
-		Runner:  &execRunner{cli: cli, user: parsed.User},
-		Fetcher: &httpFetcher{cli: cli},
+	// status needs the same comparison sync performs, so run it as a dry run:
+	// one implementation, so the two verbs can never drift apart.
+	res, err := gitp2p.Sync(context.Background(), gitp2p.SyncOptions{
+		Local:    parsed.Local,
+		Remote:   parsed.Remote,
+		Excludes: parsed.Excludes,
+		DryRun:   true,
+		Prober:   &execProber{cli: cli, user: parsed.User},
+		Fetcher:  &httpFetcher{cli: cli},
+		Uploader: &httpUploader{cli: cli},
 	})
-	if err != nil {
+	conflict, isConflict := err.(*gitp2p.ConflictError)
+	if err != nil && !isConflict {
 		return err
 	}
 
+	filesEqual := res.Local.Tree != "" && res.Local.Tree == res.Remote.Tree
 	if parsed.JSON {
-		out, mErr := json.MarshalIndent(res, "", "  ")
+		out, mErr := json.MarshalIndent(statusJSON{
+			Local:      res.Local,
+			Remote:     res.Remote,
+			State:      res.State,
+			Ahead:      res.Ahead,
+			Behind:     res.Behind,
+			FilesEqual: filesEqual,
+			Bytes:      res.Bytes,
+			Paths:      res.Paths,
+			Conflict:   conflictReason(conflict),
+		}, "", "  ")
 		if mErr != nil {
 			return mErr
 		}
 		fmt.Println(string(out))
 	} else {
-		fmt.Printf("local    %s  %s  dirty %d\n", shortHead(res.Local), res.Local.Branch, res.Local.Dirty)
+		fmt.Printf("local    %s  %s  dirty %d\n", shortSHA(res.Local.Head), localBranch(parsed.Local), res.Local.Dirty)
 		fmt.Printf("remote   %s  %s  dirty %d\n", shortHead(res.Remote), res.Remote.Branch, res.Remote.Dirty)
-		switch res.State {
-		case gitp2p.StateAhead:
-			fmt.Printf("state    ahead %d\n", res.Ahead)
-		case gitp2p.StateBehind:
-			fmt.Printf("state    behind %d\n", res.Behind)
-		case gitp2p.StateDiverged:
-			fmt.Printf("state    diverged (ahead %d, behind %d)\n", res.Ahead, res.Behind)
-		default:
-			fmt.Printf("state    %s\n", res.State)
+		fmt.Printf("history  %s\n", historyLine(res))
+		fmt.Printf("files    %s\n", filesLine(res, filesEqual))
+		if isConflict {
+			fmt.Fprintf(os.Stderr, "Error: %s\n", conflict.Reason)
+			for _, detail := range conflict.Detail {
+				fmt.Fprintf(os.Stderr, "  %s\n", detail)
+			}
+			return &ExitError{Code: 2}
 		}
+		if res.Noop {
+			fmt.Printf("state    in sync\n")
+			return nil
+		}
+		fmt.Printf("state    differs (%s, %s)\n", res.Action, humanBytes(res.Bytes))
 	}
 
-	code, ok := exitCodeForState(res.State)
-	if !ok {
-		return fmt.Errorf("could not classify %s against %s", res.Local.Path, res.Remote.Path)
+	if isConflict {
+		return &ExitError{Code: 2}
 	}
-	if code == 0 {
+	if res.Noop {
 		return nil
 	}
-	return &ExitError{Code: code}
+	return &ExitError{Code: 2}
+}
+
+// statusJSON is the machine-readable status report.
+type statusJSON struct {
+	Local      gitp2p.Snapshot `json:"local"`
+	Remote     gitp2p.Facts    `json:"remote"`
+	State      gitp2p.State    `json:"state"`
+	Ahead      int             `json:"ahead"`
+	Behind     int             `json:"behind"`
+	FilesEqual bool            `json:"files_equal"`
+	Bytes      int64           `json:"bytes"`
+	Paths      int             `json:"paths"`
+	Conflict   string          `json:"conflict,omitempty"`
+}
+
+func conflictReason(c *gitp2p.ConflictError) string {
+	if c == nil {
+		return ""
+	}
+	return c.Error()
+}
+
+func historyLine(res gitp2p.SyncResult) string {
+	switch res.State {
+	case gitp2p.StateIdentical:
+		return "identical"
+	case gitp2p.StateAhead:
+		return fmt.Sprintf("local ahead %d", res.Ahead)
+	case gitp2p.StateBehind:
+		return fmt.Sprintf("remote ahead %d", res.Behind)
+	case gitp2p.StateDiverged:
+		return fmt.Sprintf("diverged (local ahead %d, remote ahead %d)", res.Ahead, res.Behind)
+	default:
+		return string(res.State)
+	}
+}
+
+func filesLine(res gitp2p.SyncResult, equal bool) string {
+	if equal {
+		if res.Local.Dirty > 0 {
+			return fmt.Sprintf("identical (both dirty %d)", res.Local.Dirty)
+		}
+		return "identical"
+	}
+	if res.Paths > 0 {
+		return fmt.Sprintf("differ: %d local change(s), %s", res.Paths, humanBytes(res.Bytes))
+	}
+	return fmt.Sprintf("differ: %s", humanBytes(res.Bytes))
 }
 
 func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
@@ -194,6 +270,7 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		Remote:   parsed.Remote,
 		Excludes: parsed.Excludes,
 		DryRun:   parsed.DryRun,
+		Force:    parsed.Force,
 		MaxBytes: maxBytes,
 		Prober:   &execProber{cli: cli, user: parsed.User},
 		Fetcher:  &httpFetcher{cli: cli},
@@ -207,7 +284,11 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 			for _, detail := range conflict.Detail {
 				fmt.Fprintf(os.Stderr, "  %s\n", detail)
 			}
-			fmt.Fprintf(os.Stderr, "hint: nothing on the server was changed\n")
+			if parsed.Force {
+				fmt.Fprintf(os.Stderr, "hint: nothing on the server was changed\n")
+			} else {
+				fmt.Fprintf(os.Stderr, "hint: nothing on the server was changed; re-run with --force-match-local to replace them (the server keeps a backup)\n")
+			}
 			return &ExitError{Code: 2}
 		}
 		return err
@@ -233,22 +314,11 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		return nil
 	}
 
-	history := "identical"
-	if res.State == gitp2p.StateAhead {
-		history = fmt.Sprintf("local ahead %d", res.Ahead)
-	}
-	files := "identical"
-	if res.Local.Tree != res.Remote.Tree {
-		if res.Paths > 0 {
-			files = fmt.Sprintf("differ: %d local change(s), %s", res.Paths, humanBytes(res.Bytes))
-		} else {
-			files = fmt.Sprintf("differ: remote lags behind the commits above, %s", humanBytes(res.Bytes))
-		}
-	}
+	filesEqual := res.Local.Tree != "" && res.Local.Tree == res.Remote.Tree
 	fmt.Printf("local    %s  %s  dirty %d\n", shortSHA(res.Local.Head), localBranch(parsed.Local), res.Local.Dirty)
 	fmt.Printf("remote   %s  %s  dirty %d\n", shortHead(res.Remote), res.Remote.Branch, res.Remote.Dirty)
-	fmt.Printf("history  %s\n", history)
-	fmt.Printf("files    %s\n", files)
+	fmt.Printf("history  %s\n", historyLine(res))
+	fmt.Printf("files    %s\n", filesLine(res, filesEqual))
 
 	if res.Noop {
 		fmt.Printf("state    already in sync\n")
@@ -258,13 +328,57 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		fmt.Printf("dry-run  would send %s (%s)\n", res.Action, humanBytes(res.Bytes))
 		return nil
 	}
+	warnBranchMismatch(parsed.Local, res.Remote)
 	fmt.Printf("syncing  %s (%s)\n", res.Action, humanBytes(res.Bytes))
 	if res.Applied != nil {
+		if d := res.Applied.Discarded; d != nil {
+			if d.Commits > 0 {
+				fmt.Printf("discard  %d server commit(s)\n", d.Commits)
+			}
+			if len(d.Paths) > 0 {
+				fmt.Printf("discard  %d server-modified path(s): %s\n", len(d.Paths), summarise(d.Paths, 5))
+			}
+			if len(d.Files) > 0 {
+				fmt.Printf("discard  %d server-only file(s): %s\n", len(d.Files), summarise(d.Files, 5))
+			}
+		}
+		if b := res.Applied.Backup; b != nil {
+			fmt.Printf("backup   %s  (%d path(s), branch %s)\n", b.Path, b.Paths, b.Branch)
+			for _, line := range backupRecoveryLines(b) {
+				fmt.Printf("         %s\n", line)
+			}
+		}
 		fmt.Printf("remote   %s  dirty %d  (applied in %d ms)\n",
 			shortSHA(res.Applied.HeadAfter), res.Applied.Paths, res.Applied.Ms)
 	}
 	fmt.Printf("state    synced\n")
 	return nil
+}
+
+// warnBranchMismatch reports that the server's branch pointer is being moved to
+// a commit that its own upstream may not contain: a later `git pull` there would
+// have to merge.
+func warnBranchMismatch(localDir string, remote gitp2p.Facts) {
+	local := localBranch(localDir)
+	remoteBranch := strings.TrimSpace(remote.Branch)
+	if local == "" || remoteBranch == "" || remoteBranch == "HEAD" || local == remoteBranch {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "warning: server is on branch %q but this machine is on %q; the server's %s will point at this commit\n",
+		remoteBranch, local, remoteBranch)
+}
+
+// summarise prints at most max items, then a count of the rest.
+func summarise(items []string, max int) string {
+	if len(items) <= max {
+		return strings.Join(items, ", ")
+	}
+	return strings.Join(items[:max], ", ") + fmt.Sprintf(", +%d more", len(items)-max)
+}
+
+// backupRecoveryLines renders the recovery commands for a backup.
+func backupRecoveryLines(b *gitp2p.Backup) []string {
+	return b.RecoveryLines()
 }
 
 // syncJSON is the machine-readable sync report.
@@ -354,6 +468,9 @@ func (u *httpUploader) UploadSync(ctx context.Context, req gitp2p.SyncRequest, b
 	query := url.Values{}
 	query.Set("target", req.Target)
 	query.Set("snapshot", req.Snapshot)
+	if req.Force {
+		query.Set("force", "1")
+	}
 	for _, e := range req.Excludes {
 		query.Add("exclude", e)
 	}

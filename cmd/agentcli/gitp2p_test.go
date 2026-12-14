@@ -182,3 +182,61 @@ func TestGitP2PRejectsUnknownAction(t *testing.T) {
 		t.Fatal("expected an error when no action is given")
 	}
 }
+
+func TestGitP2PForceFlagParsing(t *testing.T) {
+	parsed, err := parseGitP2PArgs([]string{"sync", "--local", "/a", "--remote", "/b", "--force-match-local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !parsed.Force {
+		t.Fatalf("force not parsed: %+v", parsed)
+	}
+	if parsed.DryRun {
+		t.Fatalf("dry-run should default to false: %+v", parsed)
+	}
+}
+
+func TestStatusFilesLine(t *testing.T) {
+	bothDirty := gitp2p.SyncResult{
+		Local:  gitp2p.Snapshot{Dirty: 3},
+		Action: "noop", Noop: true,
+	}
+	if got := filesLine(bothDirty, true); !strings.Contains(got, "identical") || !strings.Contains(got, "both dirty 3") {
+		t.Fatalf("filesLine(same, dirty) = %q", got)
+	}
+	clean := gitp2p.SyncResult{}
+	if got := filesLine(clean, true); got != "identical" {
+		t.Fatalf("filesLine(same, clean) = %q", got)
+	}
+	differ := gitp2p.SyncResult{Paths: 4, Bytes: 2048}
+	if got := filesLine(differ, false); !strings.Contains(got, "4 local change") || !strings.Contains(got, "KiB") {
+		t.Fatalf("filesLine(differ) = %q", got)
+	}
+}
+
+func TestHistoryLine(t *testing.T) {
+	cases := []struct {
+		res  gitp2p.SyncResult
+		want string
+	}{
+		{gitp2p.SyncResult{State: gitp2p.StateIdentical}, "identical"},
+		{gitp2p.SyncResult{State: gitp2p.StateAhead, Ahead: 2}, "local ahead 2"},
+		{gitp2p.SyncResult{State: gitp2p.StateBehind, Behind: 3}, "remote ahead 3"},
+		{gitp2p.SyncResult{State: gitp2p.StateDiverged, Ahead: 1, Behind: 2}, "diverged (local ahead 1, remote ahead 2)"},
+	}
+	for _, c := range cases {
+		if got := historyLine(c.res); got != c.want {
+			t.Fatalf("historyLine = %q, want %q", got, c.want)
+		}
+	}
+}
+
+func TestSummarise(t *testing.T) {
+	if got := summarise([]string{"a", "b"}, 5); got != "a, b" {
+		t.Fatalf("summarise short = %q", got)
+	}
+	got := summarise([]string{"a", "b", "c", "d", "e", "f", "g"}, 5)
+	if !strings.Contains(got, "+2 more") {
+		t.Fatalf("summarise long = %q", got)
+	}
+}
