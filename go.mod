@@ -13,9 +13,10 @@ require (
 	github.com/xhd2015/agent-pro v0.0.233
 	github.com/xhd2015/bak-files v0.0.5
 	github.com/xhd2015/doctest v0.0.117
-	github.com/xhd2015/dot-pkgs/go-pkgs v0.0.219
+	github.com/xhd2015/dot-pkgs/go-pkgs v0.0.227
 	github.com/xhd2015/gitops v0.0.39
 	github.com/xhd2015/kool v0.0.151
+	github.com/xhd2015/less-flags v1.0.6
 	github.com/xhd2015/less-gen v0.0.19
 	github.com/xhd2015/my v0.0.8
 	github.com/xhd2015/skills v0.0.34
@@ -56,7 +57,6 @@ require (
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/xhd2015/go-coverage v1.0.41 // indirect
 	github.com/xhd2015/go-inspect v0.0.49 // indirect
-	github.com/xhd2015/less-flags v1.0.6 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	golang.design/x/clipboard v0.8.0 // indirect
 	golang.design/x/x11 v0.2.0 // indirect
