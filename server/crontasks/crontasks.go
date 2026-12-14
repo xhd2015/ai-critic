@@ -4,6 +4,7 @@ package crontasks
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/xhd2015/ai-critic/server/config"
+	"github.com/xhd2015/ai-critic/server/tccgate"
 	"github.com/xhd2015/ai-critic/server/tools"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/service"
 )
@@ -927,8 +929,13 @@ func (m *Manager) startTask(id string) error {
 		cmd.Dir = workingDir
 	}
 	cmd.Env = env
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
+	// TapWriter keeps the log file as the destination while feeding gate
+	// detection: a cron run that dies on a gated directory is the case where the
+	// user only sees "exit status 2" and no prompt, so this is where the reason
+	// has to be recorded.
+	tap := tccgate.NewTapWriter(tccgate.Get())
+	cmd.Stdout = io.MultiWriter(logFile, tap)
+	cmd.Stderr = io.MultiWriter(logFile, tap)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := cmd.Start(); err != nil {

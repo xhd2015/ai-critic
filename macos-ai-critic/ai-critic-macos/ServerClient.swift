@@ -109,6 +109,31 @@ final class ServerClient {
         return try JSONDecoder().decode(BookmarksDocument.self, from: data)
     }
 
+    // MARK: - macOS app-data gate (TCC)
+
+    /// GET /api/tcc-gate/status — one record for every spawn site.
+    func tccGateStatus() async throws -> TCCGateStatus {
+        let (data, response) = try await get(path: "/api/tcc-gate/status")
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw ServerClientError.unreachable("gate status request failed")
+        }
+        return try JSONDecoder().decode(TCCGateStatus.self, from: data)
+    }
+
+    /// POST /api/tcc-gate/authorize — runs the long-lived helper, then re-probes.
+    func tccGateAuthorize() async throws -> TCCGateStatus {
+        let (data, response) = try await postEmpty(path: "/api/tcc-gate/authorize")
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw ServerClientError.unreachable("gate authorize request failed")
+        }
+        return try JSONDecoder().decode(TCCGateStatus.self, from: data)
+    }
+
+    /// POST /api/tcc-gate/settings — opens the Full Disk Access pane.
+    func tccGateOpenSettings() async throws {
+        _ = try await postEmpty(path: "/api/tcc-gate/settings")
+    }
+
     func runCronTask(id: String) async throws {
         _ = try await postCronActionWithResponse(path: "/api/cron-tasks/run", id: id)
     }
@@ -794,6 +819,17 @@ final class ServerClient {
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
+        applyAuth(&request)
+        return try await session.data(for: request)
+    }
+
+    /// POST without a body or query, for endpoints that act on whole-machine state.
+    private func postEmpty(path: String) async throws -> (Data, URLResponse) {
+        guard let url = URL(string: baseURL + path) else {
+            throw ServerClientError.unreachable("invalid url")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
         applyAuth(&request)
         return try await session.data(for: request)
     }

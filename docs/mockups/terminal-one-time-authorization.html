@@ -1,0 +1,759 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>终端一次性授权 — App 交互逻辑 Mockup</title>
+<style>
+  :root {
+    --bg: #04060c;
+    --panel: #080b13;
+    --card: #0f172a;
+    --card-hi: #141f36;
+    --line: #1e293b;
+    --line-soft: #16203a;
+    --accent: #22d3ee;
+    --accent-dim: #0e7490;
+    --text: #e9ecf5;
+    --muted: #94a3b8;
+    --faint: #64748b;
+    --danger: #ff6b6b;
+    --warn: #fbbf24;
+    --ok: #34d399;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Noto Sans CJK SC", sans-serif;
+    padding: 16px 12px 56px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+
+  /* ---------- page header ---------- */
+  .doc-h { margin-bottom: 6px; }
+  .doc-kicker { font-size: 11px; letter-spacing: .22em; font-weight: 700; color: var(--accent); text-transform: uppercase; }
+  h1 { font-size: 20px; line-height: 1.35; margin-top: 4px; font-weight: 750; }
+  .doc-sub { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+  .doc-sub code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--accent); }
+  .legend {
+    display: flex; align-items: center; gap: 8px;
+    margin: 16px 0 4px; padding: 8px 10px;
+    border: 1px dashed #475569; border-radius: 8px;
+    font-size: 11.5px; color: var(--muted); background: rgba(71,85,105,.08);
+  }
+  .legend .sw { flex: none; width: 22px; height: 14px; border: 1px dashed var(--accent); border-radius: 3px; }
+
+  /* ---------- section ---------- */
+  section { margin-top: 28px; }
+  .sec-h { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .sec-n {
+    flex: none; width: 20px; height: 20px; border-radius: 6px;
+    background: rgba(34,211,238,.14); color: var(--accent);
+    font-size: 11px; font-weight: 750;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  h2 { font-size: 14px; font-weight: 750; letter-spacing: .01em; }
+  .sec-note { font-size: 11.5px; color: var(--faint); margin: 6px 0 12px; }
+
+  /* ---------- flow ---------- */
+  .flow { display: flex; flex-direction: column; gap: 0; }
+  .step {
+    display: flex; gap: 10px; padding: 10px 12px;
+    background: var(--panel); border: 1px solid var(--line-soft); border-radius: 10px;
+  }
+  .step + .step { margin-top: 0; }
+  .arrow { text-align: center; color: var(--faint); font-size: 11px; line-height: 1; padding: 4px 0; }
+  .step-n {
+    flex: none; width: 22px; height: 22px; border-radius: 50%;
+    border: 1px solid var(--line); color: var(--muted);
+    font-size: 11px; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .step.is-new { border-color: rgba(34,211,238,.4); background: rgba(34,211,238,.05); }
+  .step.is-new .step-n { border-color: var(--accent); color: var(--accent); background: rgba(34,211,238,.12); }
+  .step.is-sys { border-color: #334155; }
+  .step-body { flex: 1; min-width: 0; }
+  .step-t { font-size: 12.5px; font-weight: 700; }
+  .step-d { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .tag {
+    display: inline-block; margin-left: 6px; padding: 0 5px;
+    font-size: 9.5px; font-weight: 700; letter-spacing: .06em;
+    border-radius: 4px; vertical-align: 1px; text-transform: uppercase;
+  }
+  .tag.new { background: rgba(34,211,238,.16); color: var(--accent); }
+  .tag.sys { background: rgba(148,163,184,.16); color: var(--muted); }
+  .who { font-size: 10px; color: var(--faint); letter-spacing: .04em; margin-top: 4px; }
+
+  /* ---------- pair ---------- */
+  .pair { margin-top: 14px; }
+  .half { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
+  .half + .half { margin-top: 10px; }
+  .half-cap {
+    display: flex; align-items: center; gap: 7px;
+    padding: 7px 11px; font-size: 10.5px; font-weight: 700;
+    letter-spacing: .08em; text-transform: uppercase;
+    color: var(--faint); background: #060911; border-bottom: 1px solid var(--line-soft);
+  }
+  .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+  .dot.before { background: #64748b; }
+  .dot.after { background: var(--accent); }
+  .half-cap .why { margin-left: auto; font-weight: 500; letter-spacing: 0; text-transform: none; font-size: 10.5px; color: #4b5563; }
+  .stage { padding: 12px 10px; }
+  .change {
+    display: block; margin-top: 8px;
+    font-size: 11.5px; line-height: 1.7; color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  .change b { color: var(--accent); font-weight: 700; }
+
+  /* ---------- product chrome: terminal page ---------- */
+  .app { background: #0b1220; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .app-h {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 10px; border-bottom: 1px solid var(--line);
+    background: #0d1424;
+  }
+  .app-back { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+  .app-title { font-size: 12px; font-weight: 700; }
+  .app-status { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--ok); }
+  .app-status .status-dot { font-size: 8px; }
+  .term {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px; line-height: 1.75; padding: 10px 12px 14px;
+    color: #cbd5e1; background: #05080f;
+    white-space: pre-wrap; overflow-wrap: break-word;
+  }
+  .term .pr { color: var(--ok); }
+  .term .err { color: #fca5a5; }
+  .term .dim { color: #475569; }
+
+  /* ---------- inline strip (the new thing in pair 1) ---------- */
+  .strip {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 8px 10px; margin: 0 0 0 0;
+    background: rgba(34,211,238,.07);
+    border-top: 1px solid rgba(34,211,238,.22);
+    border-bottom: 1px solid rgba(34,211,238,.22);
+    font-size: 11.5px;
+  }
+  .strip .ico { flex: none; font-size: 12px; color: var(--accent); }
+  .strip .txt { flex: 1 1 140px; min-width: 0; color: #cbd5e1; }
+  .strip .txt b { color: #e2e8f0; }
+  .btn {
+    flex: none; border: none; border-radius: 7px; cursor: pointer;
+    font-size: 11px; font-weight: 700; padding: 6px 11px;
+    background: var(--accent); color: #06202a;
+  }
+  .btn.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); font-weight: 600; }
+
+  /* ---------- native macOS dialog (verbatim from the real one) ---------- */
+  .macwin {
+    max-width: 300px; margin: 0 auto;
+    background: #f5f5f7; border-radius: 16px; padding: 22px 20px 16px;
+    text-align: center; color: #1d1d1f;
+    box-shadow: 0 20px 48px rgba(0,0,0,.6);
+  }
+  .macwin .fico { font-size: 34px; line-height: 1; }
+  .macwin h4 { font-size: 12.5px; font-weight: 700; line-height: 1.45; margin: 12px 0 0; color: #1d1d1f; }
+  .macwin p { font-size: 11px; line-height: 1.5; margin: 9px 0 0; color: #3a3a3c; text-align: left; }
+  .macwin .row { display: flex; gap: 8px; margin-top: 16px; }
+  .macbtn { flex: 1; border: none; border-radius: 8px; padding: 7px 0; font-size: 11.5px; font-weight: 600; background: #e3e3e6; color: #1d1d1f; }
+  .macbtn.primary { background: #e3e3e6; }
+  .scrim { background: rgba(2,6,23,.55); border-radius: 10px; padding: 14px 10px; }
+  .orphan {
+    margin-top: 10px; font-size: 10.5px; color: var(--warn);
+    display: flex; gap: 6px; align-items: flex-start;
+  }
+
+  /* ---------- app sheet (the new thing in pair 2) ---------- */
+  .sheet {
+    background: var(--card); border: 1px solid #334155;
+    border-radius: 14px; overflow: hidden;
+    box-shadow: 0 -12px 40px rgba(2,6,23,.6);
+  }
+  .sheet-h { display: flex; align-items: flex-start; gap: 8px; padding: 12px 14px 9px; border-bottom: 1px solid var(--line); }
+  .sheet-h h3 { font-size: 13px; font-weight: 750; color: #e2e8f0; }
+  .sheet-meta { margin-top: 2px; font-size: 10px; color: var(--faint); }
+  .sheet-x { margin-left: auto; border: none; background: none; color: var(--faint); font-size: 13px; }
+  .sheet-b { padding: 10px 14px 12px; }
+  .sheet-p { font-size: 11.5px; color: var(--muted); }
+  .lst { margin-top: 9px; border: 1px solid var(--line-soft); border-radius: 8px; overflow: hidden; }
+  .lst-r { display: flex; align-items: center; gap: 7px; padding: 6px 9px; font-size: 11px; color: #cbd5e1; }
+  .lst-r + .lst-r { border-top: 1px solid var(--line-soft); }
+  .lst-r .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; }
+  .lst-r .n { flex: none; font-size: 10px; color: var(--faint); }
+  .lst-r .x { flex: none; font-size: 9.5px; font-weight: 700; color: var(--danger); letter-spacing: .04em; }
+  .sheet-f { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px 12px; border-top: 1px solid var(--line); }
+  .sheet-run {
+    flex: 1 1 100%; border: none; border-radius: 8px; padding: 9px 12px;
+    background: var(--accent); color: #0b1220; font-size: 12.5px; font-weight: 750;
+  }
+  .sheet-sudo { margin-left: auto; font-size: 10px; color: var(--faint); }
+  .hintline { margin-top: 8px; font-size: 10.5px; color: var(--faint); }
+
+  /* ---------- settings ---------- */
+  .setwin { background: #1c1c1e; border: 1px solid #2c2c2e; border-radius: 10px; overflow: hidden; display: flex; min-height: 210px; }
+  .setside { width: 38%; max-width: 132px; flex: none; background: #26262a; border-right: 1px solid #2c2c2e; padding: 6px 0; }
+  .setside .it { padding: 3px 9px; font-size: 10px; color: #b0b0b5; display: flex; align-items: center; gap: 5px; }
+  .setside .it.on { background: #3a3a3f; color: #fff; border-radius: 5px; margin: 0 4px; }
+  .setmain { flex: 1; min-width: 0; padding: 9px 11px; background: #1c1c1e; }
+  .setmain h5 { font-size: 12px; font-weight: 700; color: #f2f2f7; }
+  .setmain .sub { font-size: 9.5px; color: #8e8e93; margin-top: 3px; line-height: 1.45; }
+  .setrow { display: flex; align-items: center; gap: 7px; padding: 6px 0; border-bottom: 1px solid #2c2c2e; font-size: 10.5px; color: #e5e5ea; }
+  .setrow .sw2 { margin-left: auto; flex: none; width: 30px; height: 17px; border-radius: 999px; background: #3a3a3f; position: relative; }
+  .setrow .sw2::after { content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%; background: #8e8e93; }
+  .setrow .sw2.on { background: #0a84ff; }
+  .setrow .sw2.on::after { left: auto; right: 2px; background: #fff; }
+  .setrow .prof { font-size: 9px; color: #8e8e93; }
+  .setrow .app { font-weight: 600; }
+  .setrow .ic { width: 15px; height: 15px; border-radius: 3px; background: #3a3a3f; flex: none; }
+
+  /* ---------- states table ---------- */
+  .tbl { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 11.5px; margin-top: 10px; }
+  .tbl th, .tbl td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line-soft); vertical-align: top; overflow-wrap: anywhere; }
+  .tbl th { font-size: 10px; letter-spacing: .07em; text-transform: uppercase; color: var(--faint); font-weight: 700; }
+  .tbl td:first-child { color: #e2e8f0; font-weight: 600; }
+  .tbl code { overflow-wrap: anywhere; word-break: break-word; }
+  .tbl col.c1 { width: 24%; }
+  .tbl col.c2 { width: 34%; }
+  .tbl col.c3 { width: 18%; }
+  .tbl col.c4 { width: 24%; }
+  /* Narrow screens: a 4-column table cannot survive 390px. Stack it into
+     label/value pairs instead of letting it overflow the phone. */
+  @media (max-width: 639px) {
+    .tbl.stack, .tbl.stack tbody, .tbl.stack tr, .tbl.stack td { display: block; width: auto; }
+    .tbl.stack colgroup, .tbl.stack tr:first-child { display: none; }
+    .tbl.stack tr {
+      padding: 8px 0; border-bottom: 1px solid var(--line-soft);
+    }
+    .tbl.stack td { border: none; padding: 1px 0; }
+    .tbl.stack td:first-child { margin-bottom: 2px; }
+    .tbl.stack td:not(:first-child)::before {
+      content: attr(data-l) " · ";
+      color: var(--faint); font-size: 10px;
+    }
+  }
+  .tbl td { color: var(--muted); }
+  .pill { display: inline-block; padding: 0 5px; border-radius: 4px; font-size: 9.5px; font-weight: 700; letter-spacing: .05em; }
+  .pill.ok { background: rgba(52,211,153,.15); color: var(--ok); }
+  .pill.no { background: rgba(255,107,107,.15); color: var(--danger); }
+  .pill.sy { background: rgba(148,163,184,.15); color: var(--muted); }
+  /* ---------- menubar dropdown ---------- */
+  .menu {
+    background: #1a1d24; border: 1px solid #34363d; border-radius: 8px;
+    padding: 4px 0; max-width: 300px;
+    box-shadow: 0 12px 36px rgba(0,0,0,.6);
+    font-size: 11px; color: #dcdde1;
+  }
+  .menu .row { padding: 3px 10px; display: flex; align-items: center; gap: 6px; }
+  .menu .row.dim { color: #6b6e78; }
+  .menu .row.attn { color: #ffd479; }
+  .menu .sep { height: 1px; background: #34363d; margin: 4px 0; }
+  .menu .row .sub { margin-left: auto; color: #6b6e78; font-size: 10px; padding-left: 10px; }
+  .menu .row.sel { background: #22d3ee; color: #06202a; font-weight: 600; }
+  .menu .grouph { padding: 3px 10px; font-size: 9.5px; letter-spacing: .08em; color: #6b6e78; text-transform: uppercase; }
+  .lockbadge { font-size: 9px; font-weight: 700; letter-spacing: .04em; color: #ffd479; }
+  .lockbadge.ok { color: var(--ok); font-weight: 700; }
+
+  @media (min-width: 640px) {
+    .term { font-size: 12px; }
+    h1 { font-size: 23px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="doc-h">
+    <div class="doc-kicker">Mockup · 交互逻辑</div>
+    <h1>不管谁 spawn 的 find，只问一次</h1>
+    <div class="doc-sub">
+      现状：<code>~/Library/Containers</code> 这类目录被 macOS 门禁挡住，<code>find</code> 每撞一个就弹一次原生对话框，
+      今天累计 26 次，而且扫描进程往往在用户点之前就退出了。<br>
+      触发者既可能是<b>终端</b>，也可能是 ai-critic 托管的 <b>cron 任务</b>、<b>服务</b>、<b>actions 脚本</b>；
+      它们的 <code>responsible_path</code> 全是同一个 app，所以<b>授权一次覆盖全部</b> ——
+      但「覆盖」不等于「看得见」。下面把发现、入口、授权都收口到一处。
+    </div>
+  </div>
+
+  <div class="legend">
+    <span class="sw"></span>
+    <span>虚线框内 = 这一对里<strong>唯一</strong>变化的地方；框外两半完全一致</span>
+  </div>
+
+  <!-- ============ 1. FLOW ============ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">1</span><h2>整体时序</h2></div>
+    <div class="sec-note">蓝色 = 新增的 app 侧逻辑；灰色 = 已有的系统行为。整条链路只需要用户点一次。</div>
+
+    <div class="flow">
+      <div class="step">
+        <span class="step-n">1</span>
+        <div class="step-body">
+          <div class="step-t">读取撞墙</div>
+          <div class="step-d">某个子进程 <code>open()</code> 到受保护目录，拿到 <code>EPERM</code>。<b>来源不限</b>：终端里的 <code>find</code>、cron 里的 <code>grep</code>、服务启动脚本、actions 脚本，或它们的任意深层后代。<code>errno</code> 与普通「文件不存在」不同，可区分。</div>
+          <div class="who">谁做的：内核 · 已存在</div>
+        </div>
+      </div>
+      <div class="arrow">▼</div>
+
+      <div class="step is-new">
+        <span class="step-n">2</span>
+        <div class="step-body">
+          <div class="step-t">app 识别「这是门禁，不是错误」<span class="tag new">新增</span></div>
+          <div class="step-d">server 端在<b>每一条</b>子进程输出流里匹配已知门槛路径（PTY 流、cron 日志、service 日志、actions 输出），命中才算「需要授权」，普通 <code>No such file</code> 不触发。认的是路径 + <code>Operation not permitted</code> 这个组合，不是某个调用点，所以新增 spawn 点不用改代码。</div>
+          <div class="who">谁做的：ai-critic server</div>
+        </div>
+      </div>
+      <div class="arrow">▼</div>
+
+      <div class="step is-new">
+        <span class="step-n">3</span>
+        <div class="step-body">
+          <div class="step-t">发现它的地方就地提示，<b>不打断</b>正在跑的扫描<span class="tag new">新增</span></div>
+          <div class="step-d">非模态。因为 <code>find</code> 还在往下跑，抢焦点会让人以为程序崩了。三种界面各一条，文案不同、动作相同：终端内联条 / 日志窗底部条 / menubar 常驻行。一个按钮就够：<code>Authorize once</code>。</div>
+          <div class="who">谁做的：前端 Terminal 页 · 日志窗 · menubar</div>
+        </div>
+      </div>
+      <div class="arrow">▼</div>
+
+      <div class="step is-new">
+        <span class="step-n">4</span>
+        <div class="step-body">
+          <div class="step-t">一次列出<strong>所有</strong>门槛目录<span class="tag new">新增</span></div>
+          <div class="step-d">不管从哪个入口进来，打开的都是同一张 sheet —— 不让用户为 <code>Mail</code>、<code>Containers</code>、<code>Safari</code> 分别点，也不让用户去猜「这次该点哪个入口」。明确写清「重建 app 之后仍然有效」。</div>
+          <div class="who">谁做的：前端 sheet</div>
+        </div>
+      </div>
+      <div class="arrow">▼</div>
+
+      <div class="step is-new">
+        <span class="step-n">5</span>
+        <div class="step-body">
+          <div class="step-t">起一个<strong>长命</strong> helper 去碰这些目录<span class="tag new">新增</span></div>
+          <div class="step-d">这是今天弹 26 次的技术原因：<code>find</code> 命短，弹窗还挂着它已经死了，这次询问被丢弃、下一轮重问。helper 必须先 <code>open()</code> 再 hold 住（受 TCC 询问时进程存活），确保用户点的时候它还在。</div>
+          <div class="who">谁做的：server 子进程</div>
+        </div>
+      </div>
+      <div class="arrow">▼</div>
+
+      <div class="step is-sys">
+        <span class="step-n">6</span>
+        <div class="step-body">
+          <div class="step-t">macOS 原生弹窗，点 Allow<span class="tag sys">系统</span></div>
+          <div class="step-d">标题仍是「"ai-critic-macos.app" would like to access data from other apps.」——这一步绕不过去，也不该绕。授权单位是 <code>(service, 责任进程)</code>，写入 <code>TCC.db</code> 后<strong>整棵进程树</strong>（bash → find → grep → 更深）一并生效。</div>
+          <div class="who">谁做的：tccd</div>
+        </div>
+      </div>
+      <div class="arrow">▼</div>
+
+      <div class="step is-new">
+        <span class="step-n">7</span>
+        <div class="step-body">
+          <div class="step-t">自检 → 收回提示<span class="tag new">新增</span></div>
+          <div class="step-d">helper 退出后重读一个门槛目录：成功则<b>广播</b>一次状态，把终端条、日志条、menubar 行一起撤掉（不是只撤当前页面），并落盘（<code>~/.ai-critic/tcc-state.json</code>），以后再也不提示；失败则给设置深链兜底（见第 5 节）。</div>
+          <div class="who">谁做的：ai-critic server</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 2. ALL SPAWN SITES ============ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">2</span><h2>入口不止终端：所有 spawn 点共用一个开关</h2></div>
+    <div class="sec-note">
+      这是上一版的漏洞。TCC 的授权单位是 <b>(service, 责任进程)</b>，不是「哪条命令」。
+      我实测 <code>ps</code>：PID 94603 有 <b>12 个直接子进程</b>，包括 2 个 ptywrap bash、5 个 <code>bash -lc</code>（services / cron 用），
+      还有 cloudflared 和 opencode。它们的 <code>responsible_path</code> 全是 <code>ai-critic-macos.app</code> ——
+      <b>所以授权一次就覆盖全部，不需要给每个来源单独授权。</b>
+    </div>
+
+    <div class="sec-note" style="color:#94a3b8;">
+      但「覆盖」不等于「看得见」。cron 在凌晨 02:00 弹窗时没人坐在屏幕前，那才是这个设计真正要解决的问题 ——
+      所以触发点就地显示，动作收口到一处。
+    </div>
+
+    <table class="tbl stack">
+      <colgroup><col class="c1"><col class="c2"><col class="c3"><col class="c4"></colgroup>
+      <tr><th>spawn 点</th><th>代码位置</th><th>会话</th><th>授权覆盖</th></tr>
+      <tr><td>终端 PTY</td><td data-l="代码"><code>server/terminal/terminal.go:63</code></td><td data-l="会话">ptywrap bash</td><td data-l="覆盖"><span class="pill ok">同一进程树</span></td></tr>
+      <tr><td>Cron 任务</td><td data-l="代码"><code>server/crontasks/crontasks.go:925</code></td><td data-l="会话">Setpgid</td><td data-l="覆盖"><span class="pill ok">同一进程树</span></td></tr>
+      <tr><td>托管服务（启动/升级）</td><td data-l="代码"><code>server/services/upgrade.go:237</code></td><td data-l="会话">Setpgid 或 Setsid</td><td data-l="覆盖"><span class="pill ok">同一进程树</span></td></tr>
+      <tr><td>Actions 脚本</td><td data-l="代码"><code>server/actions/actions.go:429</code></td><td data-l="会话">Setpgid</td><td data-l="覆盖"><span class="pill ok">同一进程树</span></td></tr>
+      <tr><td>Tools 升级脚本</td><td data-l="代码"><code>server/tools/tools.go:1052,1201</code></td><td data-l="会话">继承</td><td data-l="覆盖"><span class="pill ok">同一进程树</span></td></tr>
+      <tr><td>cloudflared / opencode / xray</td><td data-l="代码">各自 supervisor</td><td data-l="会话">Setsid（detached 时）</td><td data-l="覆盖"><span class="pill ok">同一进程树</span></td></tr>
+    </table>
+
+    <div class="sec-note" style="margin-top:10px;">
+      <b>Setpgid 不影响；Setsid 需实测。</b> 换 session 会切断终端关联，但 TCC 的责任链是按 fork/exec 的
+      responsible process 继承的，不是按 session。这一条我没法在本机直接验证到「detached 服务里跑 find」，
+      是这套设计里唯一的未验证假设，见最后一节。
+    </div>
+
+    <div class="pair" style="margin-top:16px;">
+      <div class="half">
+        <div class="half-cap"><span class="dot before"></span>现在<span class="why">只有终端会告诉你；cron 和服务在日志里默默失败</span></div>
+        <div class="stage">
+          <div class="menu">
+            <div class="row dim">usage 47% · reset 3h</div>
+            <div class="row dim">Server running on :23712 (pid 94603)</div>
+            <div class="sep"></div>
+            <div class="row">Show App<span class="sub">⌘O</span></div>
+            <div class="sep"></div>
+            <div class="row">Restart Daemon</div>
+            <div class="row">Services<span class="sub">›</span></div>
+            <div class="row">Cron<span class="sub">›</span></div>
+            <div class="row">Terminals<span class="sub">›</span></div>
+            <div class="row">Projects<span class="sub">›</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="half">
+        <div class="half-cap"><span class="dot after"></span>改后<span class="why">一行常驻状态，任何来源撞墙都在这里亮</span></div>
+        <div class="stage">
+          <div class="menu">
+            <div class="row dim">usage 47% · reset 3h</div>
+            <div class="row dim">Server running on :23712 (pid 94603)</div>
+            <div class="sep"></div>
+            <div class="row attn" style="outline:1px dashed #22d3ee; outline-offset:-1px;">
+              ⚠ Other-app data blocked (6 folders)
+              <span class="sub">Authorize…</span>
+            </div>
+            <div class="sep"></div>
+            <div class="row">Show App<span class="sub">⌘O</span></div>
+            <div class="sep"></div>
+            <div class="row">Restart Daemon</div>
+            <div class="row">Services<span class="sub">›</span></div>
+            <div class="row">Cron<span class="sub">›</span></div>
+            <div class="row">Terminals<span class="sub">›</span></div>
+            <div class="row">Projects<span class="sub">›</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="change"><b>变化:</b>在 daemon 状态行下面加一行<b>聚合状态</b> —— 不区分来源（终端 / cron / 服务 / actions），任何一处撞墙都汇总成这一行。点 <b>Authorize…</b> 打开同一张 sheet，所以「去哪授权」永远只有一个答案。</div>
+    </div>
+
+    <div class="pair" style="margin-top:14px;">
+      <div class="half">
+        <div class="half-cap"><span class="dot before"></span>现在<span class="why">cron 的日志窗口只有 errno，没有出路</span></div>
+        <div class="stage">
+          <div class="app">
+            <div class="app-h">
+              <span class="app-title">Logs: cron-1786414223843331000.log</span>
+              <span class="app-status" style="color:var(--muted);">◌ live</span>
+            </div>
+            <div class="term"><span class="dim">[2026-12-14T02:00:00Z] starting cron task scan-libs</span>
+<span class="pr">$</span> grep -rl 'libfoo' ~/Library/Containers
+<span class="err">grep: /Users/xhd2015/Library/Containers: Operation not permitted</span>
+<span class="err">grep: /Users/xhd2015/Library/Mail: Operation not permitted</span>
+<span class="dim">[2026-12-14T02:00:01Z] exited with error: exit status 2</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="half">
+        <div class="half-cap"><span class="dot after"></span>改后<span class="why">同一张 sheet 的入口也出现在日志窗口底部</span></div>
+        <div class="stage">
+          <div class="app">
+            <div class="app-h">
+              <span class="app-title">Logs: cron-1786414223843331000.log</span>
+              <span class="app-status" style="color:var(--muted);">◌ live</span>
+            </div>
+            <div class="term"><span class="dim">[2026-12-14T02:00:00Z] starting cron task scan-libs</span>
+<span class="pr">$</span> grep -rl 'libfoo' ~/Library/Containers
+<span class="err">grep: /Users/xhd2015/Library/Containers: Operation not permitted</span>
+<span class="err">grep: /Users/xhd2015/Library/Mail: Operation not permitted</span>
+<span class="dim">[2026-12-14T02:00:01Z] exited with error: exit status 2</span></div>
+            <div class="strip" style="outline:1px dashed #22d3ee; outline-offset:-1px;">
+              <span class="ico">🔒</span>
+              <span class="txt"><b>这次失败的原因是门禁</b>，不是脚本</span>
+              <button class="btn">Authorize once</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="change"><b>变化:</b><code>exit status 2</code> 这类无法归因的失败，在日志窗口底部被翻译成「原因是门禁」，并给同一个授权入口 —— 否则用户只会以为 cron 脚本写错了。</div>
+    </div>
+
+    <div class="stage" style="margin-top:12px; border:1px solid var(--line); border-radius:12px; background:var(--panel);">
+      <div class="half-cap" style="background:transparent; border:none; padding:0 0 8px;">
+        <span class="dot after"></span>收口<span class="why">三个入口，一张 sheet，一次授权</span>
+      </div>
+      <div class="flow">
+        <div class="step is-new">
+          <span class="step-n">A</span>
+          <div class="step-body">
+            <div class="step-t">触发点就地显示<span class="tag new">新增</span></div>
+            <div class="step-d">终端内联条 · 日志窗底部条 · cron 行尾标记 · service 行尾标记。四处文案不同，动作相同。</div>
+          </div>
+        </div>
+        <div class="arrow">▼</div>
+        <div class="step is-new">
+          <span class="step-n">B</span>
+          <div class="step-body">
+            <div class="step-t">menubar 常驻一行<span class="tag new">新增</span></div>
+            <div class="step-d">用户没在看终端的时候（比如 cron 凌晨跑挂），唯一能发现的地方就是 menubar。所以状态必须在那里。</div>
+          </div>
+        </div>
+        <div class="arrow">▼</div>
+        <div class="step is-new">
+          <span class="step-n">C</span>
+          <div class="step-body">
+            <div class="step-t">唯一的 sheet + 长命 helper<span class="tag new">新增</span></div>
+            <div class="step-d">无论从哪个入口点进来，都是同一张清单、同一个 helper、同一次系统弹窗。授权后所有入口的提示同时消失（一次状态广播）。</div>
+          </div>
+        </div>
+      </div>
+      <div class="hintline">关键点：<b>声明式而不是按入口授权</b> —— app 检查的不是「终端准不准」，而是「这个 bundle 有没有 AppData 权限」，所以开关天然是全局的。</div>
+    </div>
+  </section>
+
+  <!-- ============ 2. PAIR: terminal entry ============ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">3</span><h2>入口之一：终端页</h2></div>
+    <div class="sec-note">终端是用户真正撞墙的地方，所以入口就在这里，而不是一个独立页面。</div>
+
+    <div class="pair">
+      <div class="half">
+        <div class="half-cap"><span class="dot before"></span>现在<span class="why">只有 errno，没有任何出路</span></div>
+        <div class="stage">
+          <div class="app">
+            <div class="app-h">
+              <span class="app-back">‹ Back</span>
+              <span class="app-title">Terminal</span>
+              <span class="app-status"><span class="status-dot">●</span>Connected</span>
+            </div>
+            <div class="term"><span class="pr">$</span> find ~/Library -name '*.plist' -newermt '-1d'
+<span class="err">find: /Users/xhd2015/Library/Mail: Operation not permitted</span>
+<span class="err">find: /Users/xhd2015/Library/Safari: Operation not permitted</span>
+<span class="err">find: /Users/xhd2015/Library/Containers: Operation not permitted</span>
+<span class="dim">… (continues, one error per gated directory)</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="half">
+        <div class="half-cap"><span class="dot after"></span>改后<span class="why">同样三条 errno，多一条出路</span></div>
+        <div class="stage">
+          <div class="app">
+            <div class="app-h">
+              <span class="app-back">‹ Back</span>
+              <span class="app-title">Terminal</span>
+              <span class="app-status"><span class="status-dot">●</span>Connected</span>
+            </div>
+            <div class="term"><span class="pr">$</span> find ~/Library -name '*.plist' -newermt '-1d'
+<span class="err">find: /Users/xhd2015/Library/Mail: Operation not permitted</span>
+<span class="err">find: /Users/xhd2015/Library/Safari: Operation not permitted</span>
+<span class="err">find: /Users/xhd2015/Library/Containers: Operation not permitted</span>
+<span class="dim">… (continues, one error per gated directory)</span></div>
+            <div class="strip" style="outline:1px dashed #22d3ee; outline-offset:-1px;">
+              <span class="ico">🔒</span>
+              <span class="txt"><b>6 个目录被 macOS 挡住</b>，扫描本身没失败</span>
+              <button class="btn">Authorize once</button>
+              <button class="btn ghost">Details</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="change"><b>变化:</b>终端底部多一条内联提示条，把 6 条零散的 <code>Operation not permitted</code> 收敛成一个动作；终端内容与状态栏完全不变。</div>
+    </div>
+  </section>
+
+  <!-- ============ 3. PAIR: the prompt itself ============ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">4</span><h2>授权面板：从「被打断 26 次」到「点一次」</h2></div>
+    <div class="sec-note">左边就是今天的样子：原生弹窗盖在正在跑的终端上，进程退出后这次询问作废，于是下一次再弹。</div>
+
+    <div class="pair">
+      <div class="half">
+        <div class="half-cap"><span class="dot before"></span>现在<span class="why">原生弹窗，每撞一个目录弹一次</span></div>
+        <div class="stage">
+          <div class="scrim">
+            <div class="macwin" style="outline:1px dashed #22d3ee; outline-offset:4px;">
+              <div class="fico">📁</div>
+              <h4>"ai-critic-macos.app" would like to access data from other apps.</h4>
+              <p>Keeping app data separate makes it easier to manage your privacy and security.</p>
+              <div class="row">
+                <button class="macbtn">Don't Allow</button>
+                <button class="macbtn primary">Allow</button>
+              </div>
+            </div>
+            <div class="orphan">
+              <span>⚠</span>
+              <span>此刻 <code>find</code> 可能已经退出；这次询问会被丢弃，下次访问同一目录再弹一次。</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="half">
+        <div class="half-cap"><span class="dot after"></span>改后<span class="why">app 自己的 sheet，一次覆盖全部</span></div>
+        <div class="stage">
+          <div class="scrim">
+            <div class="sheet" style="outline:1px dashed #22d3ee; outline-offset:-1px;">
+              <div class="sheet-h">
+                <div>
+                  <h3>Allow ai-critic to read other apps' data</h3>
+                  <div class="sheet-meta">one prompt · covers every terminal, find, grep and child process</div>
+                </div>
+                <button class="sheet-x">✕</button>
+              </div>
+              <div class="sheet-b">
+                <div class="sheet-p">
+                  macOS 把这 6 个目录列为其他 App 的数据。授权后 <code>find</code>、<code>grep</code>
+                  和它们派生的一切都不再询问，<b>重建 app 之后仍然有效</b>。
+                </div>
+                <div class="lst">
+                  <div class="lst-r"><span class="x">✕</span><span class="p">~/Library/Containers</span><span class="n">permission denied</span></div>
+                  <div class="lst-r"><span class="x">✕</span><span class="p">~/Library/Group Containers</span><span class="n">permission denied</span></div>
+                  <div class="lst-r"><span class="x">✕</span><span class="p">~/Library/Application Support</span><span class="n">partial</span></div>
+                  <div class="lst-r"><span class="x">✕</span><span class="p">~/Library/Mail</span><span class="n">permission denied</span></div>
+                  <div class="lst-r"><span class="x">✕</span><span class="p">~/Library/Safari</span><span class="n">permission denied</span></div>
+                  <div class="lst-r"><span class="x">✕</span><span class="p">~/Library/Messages</span><span class="n">permission denied</span></div>
+                </div>
+                <div class="hintline">下一步 macOS 会问一次，请点 <b>Allow</b>。这一步无法跳过，也不需要跳过。</div>
+              </div>
+              <div class="sheet-f">
+                <button class="sheet-run">Authorize once →</button>
+                <span class="sheet-sudo">No password. No admin.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="change"><b>变化:</b>把「系统弹窗 × 6」换成「app sheet × 1 → 系统弹窗 × 1」，并且系统弹窗由用户主动触发，此时长命 helper 一定活着，询问不会作废。</div>
+    </div>
+  </section>
+
+  <!-- ============ 4. PAIR: settings fallback ============ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">5</span><h2>兜底：点了 Don't Allow，或弹窗没出现</h2></div>
+    <div class="sec-note">
+      实测（macOS 26.7.3）：设置里<b>没有</b>「App 数据」这一栏 —— 我把 <code>SecurityPrivacyExtension.appex</code>
+      里的锚点全导出来了，不含 <code>AppData</code>。所以兜底只能落到「完全磁盘访问权限」页，而它是 App Data 的超集。
+    </div>
+
+    <div class="pair">
+      <div class="half">
+        <div class="half-cap"><span class="dot before"></span>现在<span class="why">只有 errno，没有任何可点的东西</span></div>
+        <div class="stage">
+          <div class="app">
+            <div class="app-h">
+              <span class="app-back">‹ Back</span>
+              <span class="app-title">Terminal</span>
+              <span class="app-status"><span class="status-dot">●</span>Connected</span>
+            </div>
+            <div class="term"><span class="pr">$</span> grep -rn 'token' ~/Library/Mail
+<span class="err">grep: /Users/xhd2015/Library/Mail: Operation not permitted</span>
+<span class="pr">$</span> <span class="dim">█</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="half">
+        <div class="half-cap"><span class="dot after"></span>改后<span class="why">同一屏，多一个到确切位置的出口</span></div>
+        <div class="stage">
+          <div class="app">
+            <div class="app-h">
+              <span class="app-back">‹ Back</span>
+              <span class="app-title">Terminal</span>
+              <span class="app-status"><span class="status-dot">●</span>Connected</span>
+            </div>
+            <div class="term"><span class="pr">$</span> grep -rn 'token' ~/Library/Mail
+<span class="err">grep: /Users/xhd2015/Library/Mail: Operation not permitted</span>
+<span class="pr">$</span> <span class="dim">█</span></div>
+            <div class="strip" style="outline:1px dashed #22d3ee; outline-offset:-1px;">
+              <span class="ico">↪</span>
+              <span class="txt">你选了 <b>Don't Allow</b>。7 天内不再追问。</span>
+              <button class="btn">Open Full Disk Access ↗</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="change"><b>变化:</b>被拒之后终端底部换成一条中性提示（不是红报错），按钮落到 FDA 页的深链 <code>?Privacy_AllFiles</code> 而不是诸设置首页；7 天冷却，避免每跑一次 grep 就再劝一次。</div>
+    </div>
+
+    <div class="stage" style="margin-top:12px; border:1px solid var(--line); border-radius:12px; background:var(--panel);">
+      <div class="half-cap" style="background:transparent; border:none; padding:0 0 8px;">
+        <span class="dot after"></span>落点<span class="why">参考：这个深链打开的页面，app 已在列表里</span>
+      </div>
+      <div class="setwin">
+        <div class="setside">
+          <div class="it">🖥 Displays</div>
+          <div class="it">🍎 Menu Bar</div>
+          <div class="it">🎙 Siri</div>
+          <div class="it">🔍 Spotlight</div>
+          <div class="it">🖼 Wallpaper</div>
+          <div class="it">🔔 Notifications</div>
+          <div class="it on">🔒 Privacy &amp; Security</div>
+          <div class="it">👤 Users &amp; Groups</div>
+        </div>
+        <div class="setmain">
+          <h5>Full Disk Access</h5>
+          <div class="sub">Allow the applications below to access data like Mail, Messages, Safari, Home, Time Machine backups, and certain administrative settings for all users on this Mac.</div>
+          <div class="setrow"><span class="ic"></span><span>airwatchd</span><span class="prof">by profile</span><span class="sw2 on"></span></div>
+          <div class="setrow"><span class="ic"></span><span class="app">ai-critic-macos.app</span><span class="sw2"></span></div>
+          <div class="setrow"><span class="ic"></span><span>bash</span><span class="sw2"></span></div>
+          <div class="setrow"><span class="ic"></span><span>Google Chrome.app</span><span class="sw2"></span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 5. STATES ============ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">6</span><h2>状态与分支</h2></div>
+    <div class="sec-note">每条分支都要有确定结果，不能让用户悬在那里。</div>
+    <table class="tbl">
+      <tr><th>状态</th><th>app 的表现</th><th>落盘</th></tr>
+      <tr>
+        <td>未探测</td>
+        <td>什么都不显示。终端 / cron / 服务照常跑，<b>任何来源</b>出现第一条 <code>EPERM</code> 才进入下一态。</td>
+        <td><span class="pill sy">无</span></td>
+      </tr>
+      <tr>
+        <td>需要授权</td>
+        <td>所有可见入口同时亮：终端内联条、日志窗底部条、menubar 常驻行。三处都是同一个 <code>Authorize once</code>，点 <code>Details</code> 打开第 4 节那张 sheet。</td>
+        <td><span class="pill sy">无</span></td>
+      </tr>
+      <tr>
+        <td>等待系统确认</td>
+        <td>三处一起变灰、按钮禁用，文案改「Waiting for macOS…」。helper 存活期间保持这个态。</td>
+        <td><span class="pill sy">无</span></td>
+      </tr>
+      <tr>
+        <td>已授权</td>
+        <td>一次广播，三处一起消失，此后永不出现；原来那些 errno 也一并消失 —— 包括 cron 的 <code>exit status 2</code>。</td>
+        <td><span class="pill ok">granted</span></td>
+      </tr>
+      <tr>
+        <td>用户点了 Don't Allow</td>
+        <td>三处改成中性提示（不是红色报错），给「Open Full Disk Access」直达 FDA 页。7 天内不再自动追问。</td>
+        <td><span class="pill no">declined</span></td>
+      </tr>
+      <tr>
+        <td>弹窗压根没出现</td>
+        <td>helper 等 60s 超时后自检仍失败 → 判定为签名/证书不匹配，直接走设置兜底，不再重复弹。此时 menubar 那行保留，因为用户可能根本不在看终端。</td>
+        <td><span class="pill no">failed</span></td>
+      </tr>
+      <tr>
+        <td>MDM 已下发授权</td>
+        <td>整条链路不出现。启动时预检一次即知。</td>
+        <td><span class="pill ok">managed</span></td>
+      </tr>
+      <tr>
+        <td>detached 服务里撞墙</td>
+        <td>服务经 <code>Setsid</code> 脱离会话。若 TCC 责任链仍归 app（<b>待验证</b>），行为与上表一致；若不归，则只能靠服务日志条提示，system 弹窗不会出现。</td>
+        <td><span class="pill sy">待实测</span></td>
+      </tr>
+    </table>
+  </section>
+
+</div>
+</body>
+</html>

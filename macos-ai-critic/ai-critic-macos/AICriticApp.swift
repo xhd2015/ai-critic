@@ -23,6 +23,9 @@ final class AppState: ObservableObject {
     /// Last projects load error; nil on success. Kept for empty-area status labels.
     @Published var projectsLoadError: String? = nil
     @Published var daemonStatus: KeepAliveStatus?
+    /// macOS app-data gate state. Global on purpose: the grant is per-bundle, so
+    /// one record covers terminal, cron and detached services alike.
+    @Published var gateStatus: TCCGateStatus?
     @Published var statusLine = "Connecting..."
     @Published var rotatingIndex = 0
 
@@ -53,6 +56,13 @@ final class AppState: ObservableObject {
         async let terminalsTask: [TerminalSession]? = {
             do {
                 return try await ServerClient.shared.listTerminalSessions()
+            } catch {
+                return nil
+            }
+        }()
+        async let gateTask: TCCGateStatus? = {
+            do {
+                return try await ServerClient.shared.tccGateStatus()
             } catch {
                 return nil
             }
@@ -89,6 +99,7 @@ final class AppState: ObservableObject {
         if let listed = await bookmarksTask {
             bookmarkRoots = listed
         }
+        gateStatus = await gateTask
         do {
             let status = try await DaemonClient.shared.keepAliveStatus()
             daemonStatus = status
@@ -257,6 +268,26 @@ final class AppState: ObservableObject {
             try? await ServerClient.shared.openITerm2(dir: home, mode: "new", send: [cmd])
         }
     }
+
+    /// Authorize the macOS app-data gate. The server runs a helper that stays
+    /// alive across the system prompt, then re-probes; the resulting state comes
+    /// back on the same call so the menu updates without waiting for the poll.
+    func authorizeGate() async {
+        do {
+            gateStatus = try await ServerClient.shared.tccGateAuthorize()
+        } catch {
+            // A refused or unanswered prompt leaves the prior state meaningful;
+            // refresh it rather than inventing a local failure.
+            gateStatus = try? await ServerClient.shared.tccGateStatus()
+        }
+    }
+
+    /// Fallback when the prompt never appears: open the exact System Settings
+    /// pane. macOS has no "App Data" row on this build, so Full Disk Access —
+    /// a superset — is the only settings route.
+    func openGateSettings() {
+        Task { try? await ServerClient.shared.tccGateOpenSettings() }
+    }
 }
 
 class AppDelegate: NSObject, NSApplicationDelegate {
@@ -350,6 +381,23 @@ private struct MenuBarDropdownContent: View {
             Text(state.statusLine)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+            // macOS app-data gate. Deliberately source-agnostic: a block hit by a
+            // terminal, a cron task or a detached service surfaces here, because
+            // the grant itself is per-bundle and this is the only place a user
+            // who is not watching a terminal will notice it.
+            if let gateLine = TCCGateFormatter.statusLine(state.gateStatus) {
+                if TCCGateFormatter.prefersSettingsFallback(state.gateStatus) {
+                    Button(gateLine) { state.openGateSettings() }
+                        .accessibilityIdentifier("tcc-gate-menu-row")
+                } else {
+                    Button(gateLine) {
+                        Task { await state.authorizeGate() }
+                    }
+                    .disabled(!TCCGateFormatter.isActionable(state.gateStatus))
+                    .accessibilityIdentifier("tcc-gate-menu-row")
+                }
+            }
 
             Divider()
 

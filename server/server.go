@@ -90,6 +90,7 @@ import (
 	"github.com/xhd2015/ai-critic/server/startup"
 	"github.com/xhd2015/ai-critic/server/subprocess"
 	"github.com/xhd2015/ai-critic/server/systemservices"
+	"github.com/xhd2015/ai-critic/server/tccgate"
 	"github.com/xhd2015/ai-critic/server/terminal"
 	"github.com/xhd2015/ai-critic/server/textconvert"
 	"github.com/xhd2015/ai-critic/server/tmpcred"
@@ -235,6 +236,11 @@ func Serve(port int, dev bool) error {
 		Handler:           handler,
 	}
 
+	// gateCtx lives for the whole server, not just the dev-server window below:
+	// the TCC watcher must keep probing for the full process lifetime.
+	gateCtx, gateCancel := context.WithCancel(context.Background())
+	defer gateCancel()
+
 	if dev || frontendPort != 0 {
 		// Only auto-start vite when --dev is set AND no explicit --frontend-port
 		// If --frontend-port is set, assume vite/frontend is externally managed
@@ -283,6 +289,11 @@ func Serve(port int, dev bool) error {
 	if err != nil {
 		return err
 	}
+
+	// The gate watcher probes as this process — the responsible process every
+	// child inherits — so its verdict covers terminal, cron and detached
+	// services alike. Started here because RegisterAPI has no lifetime.
+	tccgate.Get().StartWatcher(gateCtx)
 
 	// Loopback event-bus publish listener (hard-fails if port in use when enabled).
 	if err := eventbus.StartFromConfig(); err != nil {
@@ -763,6 +774,11 @@ func RegisterAPI(mux *http.ServeMux) error {
 	serverprocmon.RegisterAPI(mux)
 	serverdiskmon.RegisterAPI(mux)
 	serverappmon.RegisterAPI(mux)
+
+	// macOS app-data gate (TCC): one status/authorize surface for every spawn
+	// site. The watcher probes as this process, which is the responsible process
+	// every child inherits, so one grant covers terminal, cron and services.
+	tccgate.RegisterAPI(mux)
 
 	// Server config API
 	mux.HandleFunc("/api/server/config", func(w http.ResponseWriter, r *http.Request) {
