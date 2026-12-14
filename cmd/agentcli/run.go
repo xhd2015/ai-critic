@@ -39,6 +39,9 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 
 	active = profile
 	help := topLevelHelp(profile)
+	if seededRemote != nil && seededRemote.OnShowSkill != nil {
+		help = withShowSkillHelp(help)
+	}
 	args = reorderMisplacedRestoreArchive(args)
 
 	var server string
@@ -47,13 +50,15 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	var port int
 	var execUser string
 	var execCreds []string
+	var showSkill bool
 	tokenSpecified := hasGlobalFlag(args, "--token")
 
 	parser := flags.
 		String("--server", &server).
 		String("--token", &token).
 		String("--user", &execUser).
-		StringSlice("--with-tmp-credential", &execCreds)
+		StringSlice("--with-tmp-credential", &execCreds).
+		Bool("--show-skill", &showSkill)
 	if profile.Name != "local-agent" {
 		// Aliases name another remote server; local-agent has exactly one.
 		parser = parser.String("--alias", &aliasName)
@@ -80,6 +85,16 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	}
 	if err := validateAliasFlagConflicts(aliasName, server, tokenSpecified); err != nil {
 		return err
+	}
+
+	if showSkill {
+		if len(args) > 0 && args[0] != "-h" && args[0] != "--help" {
+			return fmt.Errorf("--show-skill cannot be combined with a command (got %q)", args[0])
+		}
+		if seededRemote == nil || seededRemote.OnShowSkill == nil {
+			return fmt.Errorf("--show-skill is not supported by this command")
+		}
+		return seededRemote.OnShowSkill()
 	}
 
 	if len(args) == 0 {
@@ -236,7 +251,15 @@ func validateAliasFlagConflicts(aliasName, server string, tokenSpecified bool) e
 func resolveClient(server string, port int, token string, tokenSpecified bool, aliasName string) (*client.Client, error) {
 	if seededRemote != nil {
 		// Embedder-supplied remote wins over flags, aliases and config.
-		return client.New(seededRemote.Server, seededRemote.Token), nil
+		rc := *seededRemote
+		if rc.Resolve != nil {
+			resolved, rerr := rc.Resolve()
+			if rerr != nil {
+				return nil, rerr
+			}
+			rc = resolved
+		}
+		return client.New(rc.Server, rc.Token), nil
 	}
 	if port > 0 {
 		server = fmt.Sprintf("http://localhost:%d", port)

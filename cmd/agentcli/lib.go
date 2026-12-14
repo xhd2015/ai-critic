@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	lessflags "github.com/xhd2015/less-flags"
 )
@@ -15,6 +16,17 @@ import (
 type Remote struct {
 	Server string
 	Token  string
+
+	// Resolve, when set, defers the server/token lookup until a client is
+	// actually needed. `--show-skill` and help therefore never touch the
+	// network, the embedder's cache, or SPL (which can take seconds and fails
+	// when the target is unreachable). Server/Token may be left empty.
+	Resolve func() (Remote, error)
+
+	// OnShowSkill prints the host CLI's own embedded skill and returns nil.
+	// A nil func means "this host has no skill": --show-skill is rejected
+	// instead of silently printing nothing, and it is left out of --help.
+	OnShowSkill func() error
 }
 
 // ExitError reports the remote process exit code. The remote-agent binary
@@ -45,6 +57,18 @@ func RunRemote(rc Remote, args []string, stdout, stderr io.Writer) error {
 	seededRemote = &rc
 	defer func() { seededRemote = nil }()
 	return RunWithWriters(RemoteProfile(), args, stdout, stderr)
+}
+
+// withShowSkillHelp inserts the --show-skill line into a host CLI's help text,
+// just above the -h line of the global options block. Only hosts that supplied
+// OnShowSkill call this, so binaries without a skill never advertise the flag.
+func withShowSkillHelp(help string) string {
+	const anchor = "  -h, --help      Show this help"
+	const line = "  --show-skill    Print this CLI's embedded skill and exit\n"
+	if !strings.Contains(help, anchor) {
+		return help
+	}
+	return strings.Replace(help, anchor, line+anchor, 1)
 }
 
 // ExecPreview is what a dry run needs to know about one exec invocation.
