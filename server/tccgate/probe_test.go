@@ -1,6 +1,8 @@
 package tccgate
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -93,5 +95,22 @@ func TestProbeCheckFuncUsesHardTimeout(t *testing.T) {
 	// One target, one timeout window. A small margin covers process startup.
 	if elapsed > probeTimeout+2*time.Second {
 		t.Fatalf("ProbeCheckFunc took %v, want <= %v: a blocking entry must be cut off", elapsed, probeTimeout+2*time.Second)
+	}
+}
+
+// TestRunHelperKilledByDeadlineIsNotAFailure pins the second timeout bug: when
+// the context deadline fires, CommandContext SIGKILLs the helper, so bash never
+// reaches its own `exit 3` and the run was recorded as StatusFailed with
+// "signal: killed" — which sent the user to Settings over a prompt they simply
+// did not answer.
+func TestRunHelperKilledByDeadlineIsNotAFailure(t *testing.T) {
+	blocked := []Target{{Path: "/nonexistent-so-always-denied"}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	err := runHelper(ctx, blocked)
+	if !errors.Is(err, errHelperTimedOut) {
+		t.Fatalf("runHelper err = %v, want errHelperTimedOut", err)
 	}
 }

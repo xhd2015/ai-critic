@@ -189,7 +189,14 @@ func runHelper(ctx context.Context, targets []Target) error {
 
 	cmd := exec.CommandContext(ctx, "/bin/bash", "-c", b.String())
 	err := cmd.Run()
-	// exit 3 is the helper's own "ran out of budget" code.
+	// The context deadline is the authoritative timeout signal, not the shell's
+	// exit code. CommandContext kills the child when the deadline fires (SIGKILL,
+	// reported as "signal: killed"), so bash never reaches its own `exit 3`;
+	// keying off the exit code recorded a routine no-answer as a hard failure.
+	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return errHelperTimedOut
+	}
+	// exit 3 still covers the shell finishing its own budget first.
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 3 {
 		return errHelperTimedOut
