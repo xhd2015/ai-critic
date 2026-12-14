@@ -267,7 +267,7 @@ func runGitClone(resolve func() (*client.Client, error), args []string) error {
 		return err
 	}
 	if exitCode != 0 {
-		os.Exit(normalizeExitCode(exitCode))
+		return &ExitError{Code: normalizeExitCode(exitCode)}
 	}
 	return nil
 }
@@ -340,7 +340,7 @@ func runGitLocal(resolve func() (*client.Client, error), dir string, sub string,
 		return err
 	}
 	if exitCode != 0 {
-		os.Exit(normalizeExitCode(exitCode))
+		return &ExitError{Code: normalizeExitCode(exitCode)}
 	}
 	return nil
 }
@@ -397,7 +397,7 @@ func runGitRepoOp(resolve func() (*client.Client, error), dir string, op string,
 		return err
 	}
 	if exitCode != 0 {
-		os.Exit(normalizeExitCode(exitCode))
+		return &ExitError{Code: normalizeExitCode(exitCode)}
 	}
 	return nil
 }

@@ -26,6 +26,7 @@
 package exec
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,15 +44,26 @@ import (
 
 	"github.com/xhd2015/agent-pro/agent/exec/tool_exec"
 	"github.com/xhd2015/ai-critic/server/ndjsonstream"
+	"github.com/xhd2015/ai-critic/server/tmpcred"
 	"github.com/xhd2015/ai-critic/server/wskeepalive"
+	"github.com/xhd2015/dot-pkgs/go-pkgs/proc"
 )
 
-// ExecRequest is the JSON body accepted by POST /api/exec.
+// ExecRequest is the JSON body accepted by POST /api/exec and by the exec
+// WebSocket start message.
 type ExecRequest struct {
 	// Argv is the command and its arguments. Argv[0] is the binary and the
 	// rest are passed as arguments. The binary is resolved via tool_exec,
 	// which honours the server's PATH extensions.
 	Argv []string `json:"argv"`
+
+	// User is the remote user the command runs as. It is used to resolve
+	// "~" / relative tmp-credential paths and to chown the installed files.
+	User string `json:"user,omitempty"`
+
+	// TmpCredentials are installed before the command starts and removed when
+	// it finishes (including client disconnect, panic and server restart).
+	TmpCredentials []tmpcred.File `json:"tmp_credentials,omitempty"`
 }
 
 type execControlMessage struct {
@@ -115,11 +127,31 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Bind the child process to the request context so a client
-	// disconnection terminates it instead of leaving orphans.
-	ctxCmd := exec.CommandContext(r.Context(), prepared.Path, prepared.Args[1:]...)
+	// Install short-lived credentials before anything is streamed, so a
+	// preflight failure can still answer with a plain JSON error.
+	installed, err := tmpcred.Store.Install(req.User, req.TmpCredentials)
+	if err != nil {
+		status := http.StatusBadRequest
+		var conflict *tmpcred.ConflictError
+		if errors.As(err, &conflict) {
+			status = http.StatusConflict
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+	defer tmpcred.Store.Remove(installed)
+
+	// Bind the child process to a cancellable child of the request context.
+	// The request context alone is not enough: a silent command (no output)
+	// would not notice a dead client until its next write, so the liveness
+	// probe below cancels this context on the first failed write.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	ctxCmd := exec.CommandContext(ctx, prepared.Path, prepared.Args[1:]...)
 	ctxCmd.Env = prepared.Env
 	ctxCmd.Dir = prepared.Dir
+	proc.SetProcessGroup(ctxCmd)
 
 	// Switch response to NDJSON streaming BEFORE we start writing events.
 	stream := ndjsonstream.NewWriter(w)
@@ -140,6 +172,25 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 		heartbeatDone.Wait()
 	}()
 
+	// Liveness probe: heartbeat every 3s; the first failed write means the
+	// client is gone, so cancel the command and let the deferred credential
+	// cleanup run immediately instead of after the command finishes.
+	go func() {
+		probe := time.NewTicker(3 * time.Second)
+		defer probe.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-probe.C:
+				if err := stream.SendEvent(map[string]any{"type": "heartbeat"}); err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
 	stdoutPipe, err := ctxCmd.StdoutPipe()
 	if err != nil {
 		stream.SendError(fmt.Sprintf("stdout pipe: %v", err))
@@ -155,6 +206,8 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 		stream.SendError(fmt.Sprintf("failed to start: %v", err))
 		return
 	}
+	stopGroupKill := killGroupOnCancel(ctx, ctxCmd, stdoutPipe, stderrPipe)
+	defer stopGroupKill()
 
 	// Read stdout and stderr concurrently, forwarding each chunk to the
 	// client as it arrives.
@@ -208,9 +261,21 @@ func handleExecWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	installed, err := tmpcred.Store.Install(req.User, req.TmpCredentials)
+	if err != nil {
+		_ = writeExecWSError(conn, err.Error())
+		return
+	}
+	defer tmpcred.Store.Remove(installed)
+
 	ctxCmd := exec.CommandContext(r.Context(), prepared.Path, prepared.Args[1:]...)
 	ctxCmd.Env = prepared.Env
 	ctxCmd.Dir = prepared.Dir
+	// No proc.SetProcessGroup here: pty.StartWithSize sets Setsid, which already
+	// makes the child its own session/process-group leader. Setting Setpgid too
+	// makes the child a group leader *before* setsid runs, and setsid then fails
+	// with EPERM ("fork/exec: operation not permitted"). KillGroup(-pid) still
+	// works because with Setsid the group id equals the child pid.
 
 	ptmx, err := pty.StartWithSize(ctxCmd, &pty.Winsize{Rows: 24, Cols: 80})
 	if err != nil {
@@ -380,7 +445,32 @@ func killProcess(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return
 	}
+	// The direct child may be a shell that already forked the real work, so
+	// take the whole group down.
+	_ = proc.KillGroup(cmd.Process.Pid)
 	_ = cmd.Process.Kill()
+}
+
+// killGroupOnCancel reaps the child's process group when ctx is cancelled and
+// unblocks the pipe readers, so the handler returns (and the deferred
+// credential cleanup runs) even if a grandchild still holds the pipes.
+func killGroupOnCancel(ctx context.Context, cmd *exec.Cmd, pipes ...io.Closer) func() {
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			if cmd.Process != nil {
+				_ = proc.KillGroup(cmd.Process.Pid)
+			}
+			for _, p := range pipes {
+				if p != nil {
+					_ = p.Close()
+				}
+			}
+		case <-done:
+		}
+	}()
+	return func() { close(done) }
 }
 
 func sendExecWSResult(writer *wsConnWriter, stdinErrCh <-chan error, payload map[string]any) {

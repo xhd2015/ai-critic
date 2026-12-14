@@ -6,13 +6,27 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+
+	"github.com/xhd2015/dot-pkgs/go-pkgs/file/tmpcred"
 )
 
 // ExecRequest is the body of POST /api/exec. Kept in sync with the server's
 // server/exec.ExecRequest.
 type ExecRequest struct {
 	Argv []string `json:"argv"`
+
+	// User is the remote user the command runs as (used to resolve ~ and
+	// relative tmp-credential paths and to chown the installed files).
+	User string `json:"user,omitempty"`
+
+	// TmpCredentials are installed for the duration of this one command and
+	// removed afterwards.
+	TmpCredentials []ExecTmpCredential `json:"tmp_credentials,omitempty"`
 }
+
+// ExecTmpCredential is one short-lived credential file. It is an alias of the
+// shared lifecycle type so the wire format has exactly one definition.
+type ExecTmpCredential = tmpcred.File
 
 // ExecEvent is one NDJSON record returned by POST /api/exec.
 //
@@ -70,9 +84,9 @@ func (c *Client) Exec(req ExecRequest, handler ExecHandler) (int, error) {
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 
 	var (
-		exitCode   int
-		sawExit    bool
-		streamErr  error
+		exitCode  int
+		sawExit   bool
+		streamErr error
 	)
 	for scanner.Scan() {
 		line := scanner.Bytes()

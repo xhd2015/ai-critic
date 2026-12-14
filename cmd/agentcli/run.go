@@ -16,7 +16,13 @@ import (
 
 // Run executes the agent CLI with the given profile and arguments.
 func Run(profile Profile, args []string) error {
-	return runCLI(profile, args, os.Stdout, os.Stderr)
+	err := runCLI(profile, args, os.Stdout, os.Stderr)
+	if ee, ok := IsExitError(err); ok {
+		// Product binaries keep the historical behaviour: exit with the
+		// remote process code and print nothing extra.
+		os.Exit(ee.Code)
+	}
+	return err
 }
 
 // runCLI is the core CLI entry with injectable stdout/stderr writers
@@ -39,11 +45,15 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	var token string
 	var aliasName string
 	var port int
+	var execUser string
+	var execCreds []string
 	tokenSpecified := hasGlobalFlag(args, "--token")
 
 	parser := flags.
 		String("--server", &server).
-		String("--token", &token)
+		String("--token", &token).
+		String("--user", &execUser).
+		StringSlice("--with-tmp-credential", &execCreds)
 	if profile.Name != "local-agent" {
 		// Aliases name another remote server; local-agent has exactly one.
 		parser = parser.String("--alias", &aliasName)
@@ -79,6 +89,10 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 
 	cmd := args[0]
 	rest := args[1:]
+
+	if cmd != "exec" && (execUser != "" || len(execCreds) > 0) {
+		return fmt.Errorf("--user and --with-tmp-credential are only supported for exec (got %q)", cmd)
+	}
 
 	resolve := func() (*client.Client, error) {
 		return resolveClient(server, port, token, tokenSpecified, aliasName)
@@ -129,7 +143,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	case "local":
 		return runLocal(rest)
 	case "exec":
-		return runExec(resolve, rest)
+		return runExec(resolve, rest, execInherited{User: execUser, Credentials: execCreds})
 	case "request":
 		return runRequest(resolve, rest)
 	case "bash":
@@ -220,6 +234,10 @@ func validateAliasFlagConflicts(aliasName, server string, tokenSpecified bool) e
 // resolveClient builds the API client for one invocation. An alias names the
 // server, so its token comes from the saved domain for that server.
 func resolveClient(server string, port int, token string, tokenSpecified bool, aliasName string) (*client.Client, error) {
+	if seededRemote != nil {
+		// Embedder-supplied remote wins over flags, aliases and config.
+		return client.New(seededRemote.Server, seededRemote.Token), nil
+	}
 	if port > 0 {
 		server = fmt.Sprintf("http://localhost:%d", port)
 	}

@@ -91,6 +91,7 @@ import (
 	"github.com/xhd2015/ai-critic/server/systemservices"
 	"github.com/xhd2015/ai-critic/server/terminal"
 	"github.com/xhd2015/ai-critic/server/textconvert"
+	"github.com/xhd2015/ai-critic/server/tmpcred"
 	"github.com/xhd2015/ai-critic/server/tools"
 	"github.com/xhd2015/ai-critic/server/usage"
 	"github.com/xhd2015/ai-critic/server/wrkprojects"
@@ -197,6 +198,12 @@ func EnsureFrontendDevServer(ctx context.Context) (chan struct{}, error) {
 }
 
 func Serve(port int, dev bool) error {
+	// Remove credential leftovers from a previous process before serving:
+	// a crash mid-exec must not leave secrets on disk.
+	if err := tmpcred.Store.RecoverStale(); err != nil {
+		fmt.Printf("warning: tmp credential recovery: %v\n", err)
+	}
+
 	mux := http.NewServeMux()
 
 	// Wrap with auth middleware - skip login, auth check, setup, credential generate, ping, public key and path-info endpoints

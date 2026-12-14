@@ -56,6 +56,26 @@ func (n *Writer) Send(v any) {
 	n.lastSend = time.Now()
 }
 
+// SendEvent writes v like Send but returns the write error, so a handler that
+// may go silent (long-running command, no output) can notice a dead client and
+// cancel its work instead of waiting for the next output chunk.
+func (n *Writer) SendEvent(v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if _, werr := n.w.Write(append(data, '\n')); werr != nil {
+		return werr
+	}
+	if n.flusher != nil {
+		n.flusher.Flush()
+	}
+	n.lastSend = time.Now()
+	return nil
+}
+
 // SendError emits an {"type":"error","message":...} event.
 func (n *Writer) SendError(message string) {
 	n.Send(map[string]any{"type": "error", "message": message})
