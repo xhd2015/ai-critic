@@ -170,6 +170,8 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("unknown command: %s", cmd)
 		}
 		return runTerminals(rest)
+	case "gitp2p":
+		return runGitP2P(resolve, rest)
 	case "git":
 		return runGit(resolve, rest)
 	case "proxy":

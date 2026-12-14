@@ -39,6 +39,7 @@ Commands:
 
   Git & projects
     git                  Server-side git operations
+    gitp2p               Compare a local checkout with the server's (no credentials)
     project              Project metadata and git identity
     settings             Server settings (git users, etc.)
     bookmarks            Bookmarks tree (list/add/open)
@@ -113,6 +114,7 @@ Commands:
 
   Git & projects
     git                  Server-side git operations
+    gitp2p               Compare a local checkout with the server's (no credentials)
     project              Project metadata and git identity
     settings             Server settings (git users, etc.)
     bookmarks            Bookmarks tree (list/add/open)

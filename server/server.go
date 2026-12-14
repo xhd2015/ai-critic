@@ -53,6 +53,7 @@ import (
 	"github.com/xhd2015/ai-critic/server/fileupload"
 	servergit "github.com/xhd2015/ai-critic/server/git"
 	"github.com/xhd2015/ai-critic/server/github"
+	"github.com/xhd2015/ai-critic/server/gitp2p"
 	servergomod "github.com/xhd2015/ai-critic/server/gomod"
 	serverhostmon "github.com/xhd2015/ai-critic/server/hostmon"
 	serverhostsvc "github.com/xhd2015/ai-critic/server/hostservices"
@@ -567,6 +568,7 @@ func RegisterAPI(mux *http.ServeMux) error {
 
 	// terminal API
 	terminal.RegisterAPI(mux)
+	gitp2p.RegisterAPI(mux)
 	proxyconfig.RegisterAPI(mux)
 
 	// port forwarding: register providers and API
