@@ -76,6 +76,14 @@ func (s *Store) load() {
 	if err := json.Unmarshal(raw, &st); err != nil || st.Version != stateVersion {
 		return
 	}
+	// Pending is an in-flight marker, never a resting state: the helper that set
+	// it lives in this process. A record left pending by a killed or restarted
+	// server would otherwise persist forever, because the poller deliberately
+	// skips pending states — and the gate would look stuck at "Waiting for
+	// macOS…" with no helper running.
+	if st.Status == StatusPending {
+		st.Status = StatusNeedsAuth
+	}
 	s.st = st
 }
 
