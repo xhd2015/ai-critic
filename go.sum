@@ -115,6 +115,8 @@ github.com/xhd2015/dot-pkgs/go-pkgs v0.0.229 h1:Rb5pQEkwLQRRCkEyw+MPVFAaiWNnfMw0
 github.com/xhd2015/dot-pkgs/go-pkgs v0.0.229/go.mod h1:iS6oppnsvK1YjNTQGJpQwllDW5uMPP2I571DK/3hBHM=
 github.com/xhd2015/dot-pkgs/go-pkgs v0.0.230 h1:4s7GMHDReix8SCZ69uw5qsndjzRS2u2lpheoq5LzFGQ=
 github.com/xhd2015/dot-pkgs/go-pkgs v0.0.230/go.mod h1:iS6oppnsvK1YjNTQGJpQwllDW5uMPP2I571DK/3hBHM=
+github.com/xhd2015/dot-pkgs/go-pkgs v0.0.231 h1:kx4H6DsLGoTyXTcM4rx64y+OQOqU3DtKrx8E7BYsnr0=
+github.com/xhd2015/dot-pkgs/go-pkgs v0.0.231/go.mod h1:iS6oppnsvK1YjNTQGJpQwllDW5uMPP2I571DK/3hBHM=
 github.com/xhd2015/gitops v0.0.39 h1:4+FFRHG3HNFLiBI9XKo+PnZ+RZ0842SGaSsrhgU4HuQ=
 github.com/xhd2015/gitops v0.0.39/go.mod h1:KS8y6tZ3FG+myEaR+H6MvoR099YrP/ADIHZX9ROpZo8=
 github.com/xhd2015/go-coverage v1.0.41 h1:JjUcE93IMz0KHmdCYUKq9JN/EDC/5k0OEhsMAeVvL88=
