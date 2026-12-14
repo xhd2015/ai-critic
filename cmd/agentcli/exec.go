@@ -26,8 +26,13 @@ Arguments after the command are forwarded verbatim, so 'exec ls -la /tmp'
 needs no separator. A leading '--' is accepted and ignored.
 
 Options (must come before the command):
-  --user NAME                    run as that remote user (wrap:
-                                 /sbin/runuser -l NAME -c '<command>')
+  --user NAME                    run as that remote user through a login shell.
+                                 The argv is forwarded element-for-element
+                                 (/sbin/runuser -u NAME -- bash -lc
+                                 'cd "$HOME" && exec "$@"' _ <argv...>), so
+                                 quotes and spaces survive. A script must be
+                                 wrapped explicitly: --user NAME ... exec --
+                                 bash -lc '<script>'.
   --with-tmp-credential L:R      upload local file L to remote path R for the
                                  duration of this command only (repeatable).
                                  R may be absolute, "~/..." or relative to the
@@ -44,6 +49,7 @@ Examples:
   remote-agent exec ls -la /tmp
   remote-agent exec sh -c 'echo hi; sleep 1'
   remote-agent exec -- sh -c 'echo hi; sleep 1'
+  remote-agent exec --user codelens-dev bash -lc 'cd ~/repos/x && go build ./...'
   remote-agent exec --user codelens-dev --with-tmp-credential ~/.ssh/k:~/.ssh/k git clone git@host:repo.git
 `
 
@@ -101,10 +107,34 @@ func parseExecArgs(args []string, inh execInherited) (execFlags, []string, error
 	return flags, rest, nil
 }
 
+// runuserLoginShell is the inner shell wrapper that carries argv across the
+// privilege boundary without re-parsing it.
+//
+// runuser has two mutually exclusive shapes. `-c '<string>'` (the su-compatible
+// one) takes ONE string, so forwarding argv forced a strings.Join that destroyed
+// every argument boundary: `sh -c 'cd /tmp && pwd'` arrived as three tokens, the
+// outer login shell claimed the `&&`, and quoted or space-bearing arguments were
+// flattened. `-u <user> -- <command>` execs the command directly, so boundaries
+// survive.
+//
+// `-u` cannot carry `-l` (runuser rejects the combination), which is why the
+// login shell moves here, into bash. Each piece is load-bearing:
+//
+//   - `-l` applies ~/.profile. Without it a user's toolchain is lost; codelens-dev
+//     would resolve go1.24 from the root PATH instead of ~/toolchains/go1.19.
+//   - `cd "$HOME"` restores the working directory. `-c` used to start in the
+//     target user's home; `-u` inherits the caller's, which is /root and is not
+//     writable by an unprivileged pod user.
+//   - `exec "$@"` hands the remaining argv back verbatim; nothing is re-parsed,
+//     so quotes, spaces, `$` and globs reach the command untouched.
+//   - `_` occupies $0 so the real first argument is $1.
+const runuserLoginShell = `cd "$HOME" && exec "$@"`
+
 // wrapRunuserArgv runs the command as another user through a login shell so
-// the target user's ~/.profile applies.
+// the target user's ~/.profile applies, forwarding argv element-for-element.
 func wrapRunuserArgv(user string, argv []string) []string {
-	return []string{"/sbin/runuser", "-l", user, "-c", strings.Join(argv, " ")}
+	wrapped := []string{"/sbin/runuser", "-u", user, "--", "bash", "-lc", runuserLoginShell, "_"}
+	return append(wrapped, argv...)
 }
 
 // buildTmpCredentials reads every local:remote pair and obfuscates the bytes.

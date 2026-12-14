@@ -205,3 +205,158 @@ func TestRunExecSeparatorEndToEnd(t *testing.T) {
 		}
 	})
 }
+
+// runuserPrefix is the fixed head wrapRunuserArgv places in front of the user
+// argv. Each element is load-bearing (see runuserLoginShell); a change here is a
+// behaviour change, not a refactor, so the tests pin all seven.
+func runuserPrefix(user string) []string {
+	return []string{"/sbin/runuser", "-u", user, "--", "bash", "-lc", `cd "$HOME" && exec "$@"`, "_"}
+}
+
+// TestWrapRunuserArgvPreservesArgvBoundaries pins the reason this wrapper stopped
+// joining: `sh -c 'cd /tmp && pwd'` must reach runuser as three argv elements. A
+// strings.Join made it one string, the login shell then claimed the `&&`, and the
+// script silently ran in the wrong directory.
+func TestWrapRunuserArgvPreservesArgvBoundaries(t *testing.T) {
+	cases := []struct {
+		name string
+		argv []string
+	}{
+		{name: "shell script stays one element", argv: []string{"sh", "-c", "cd /tmp && pwd"}},
+		{name: "quotes preserved", argv: []string{"sh", "-c", `printf '[%s]\n' "$1"`, "sh", `a b  c`}},
+		{name: "multiline script", argv: []string{"bash", "-lc", "for f in a b; do\n  echo $f\ndone"}},
+		{name: "simple command", argv: []string{"id", "-un"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := wrapRunuserArgv("codelens-dev", tc.argv)
+			want := append(runuserPrefix("codelens-dev"), tc.argv...)
+			if !slices.Equal(got, want) {
+				t.Fatalf("argv = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestWrapRunuserArgvKeepsLoginShellAndChdir pins the two properties that `-u`
+// does not provide by itself. Dropping `-l` loses the user's toolchain (a
+// codelens-dev command would pick up go1.24 from the root PATH instead of
+// ~/toolchains/go1.19); dropping `cd "$HOME"` leaves the process in the caller's
+// cwd (/root), which an unprivileged pod user cannot write to.
+func TestWrapRunuserArgvKeepsLoginShellAndChdir(t *testing.T) {
+	got := wrapRunuserArgv("codelens-dev", []string{"id", "-un"})
+
+	joined := strings.Join(got, " ")
+	if !strings.Contains(joined, "bash -lc") {
+		t.Fatalf("argv = %v, want a `bash -lc` login shell", got)
+	}
+	if !strings.Contains(joined, `cd "$HOME"`) {
+		t.Fatalf("argv = %v, want an explicit cd \"$HOME\"", got)
+	}
+	if slices.Contains(got, "-c") {
+		t.Fatalf("argv = %v, must not use runuser -c (it would re-parse argv)", got)
+	}
+	if slices.Contains(got, "-l") {
+		t.Fatalf("argv = %v, must not pass -l to runuser (mutually exclusive with -u)", got)
+	}
+}
+
+// TestRunExecUserWireArgv asserts the wrapper as it actually reaches the wire,
+// not just the helper's return value: the fake server records the exact argv.
+func TestRunExecUserWireArgv(t *testing.T) {
+	fake := newExecFakeServer(t, "codelens-dev\n")
+	userArgv := []string{"sh", "-c", "cd /tmp && pwd"}
+	args := append([]string{"--user", "codelens-dev", "--"}, userArgv...)
+
+	if _, stderr, err := runExecCLI(t, fake.server.URL, args); err != nil {
+		t.Fatalf("exec --user: %v (stderr: %s)", err, stderr)
+	}
+
+	got := fake.argvs()
+	if len(got) != 1 {
+		t.Fatalf("exec requests = %v, want exactly 1", got)
+	}
+	want := append(runuserPrefix("codelens-dev"), userArgv...)
+	if !slices.Equal(got[0], want) {
+		t.Fatalf("wire argv = %v, want %v", got[0], want)
+	}
+	// The script must be one element on the wire, not split at the spaces.
+	if last := got[0][len(got[0])-1]; last != "cd /tmp && pwd" {
+		t.Fatalf("script element = %q, want the whole string", last)
+	}
+}
+
+// TestRunExecWithoutUserForwardsArgvUnchanged is the regression guard for the
+// no --user path: it must keep sending the user's argv verbatim, with no
+// runuser wrapper at all.
+func TestRunExecWithoutUserForwardsArgvUnchanged(t *testing.T) {
+	for _, argv := range [][]string{
+		{"sh", "-c", "cd /tmp && pwd"},
+		{"id", "-un"},
+		{"sh", "-c", `printf '[%s]\n' "$1"`, "sh", "a b  c"},
+	} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			fake := newExecFakeServer(t, "ok\n")
+			if _, stderr, err := runExecCLI(t, fake.server.URL, argv); err != nil {
+				t.Fatalf("exec %v: %v (stderr: %s)", argv, err, stderr)
+			}
+			got := fake.argvs()
+			if len(got) != 1 {
+				t.Fatalf("exec requests = %v, want exactly 1", got)
+			}
+			if !slices.Equal(got[0], argv) {
+				t.Fatalf("wire argv = %v, want %v (no wrapper without --user)", got[0], argv)
+			}
+		})
+	}
+}
+
+// TestPreviewExecMatchesRunExec pins --dry-run honesty: the argv it prints must
+// be element-for-element what runExec would send. They share wrapRunuserArgv, and
+// this test keeps that true.
+//
+// The two entry points take different shapes on purpose: PreviewExec consumes the
+// full `remote-agent <args>` tail (so it includes the `exec` subcommand), while
+// runExecCLI prepends `--server/--token/exec` itself and therefore takes only the
+// post-`exec` args.
+func TestPreviewExecMatchesRunExec(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		previewArgs []string
+		execArgs    []string
+	}{
+		{
+			name:        "with user",
+			previewArgs: []string{"--user", "codelens-dev", "exec", "--", "sh", "-c", "cd /tmp && pwd"},
+			execArgs:    []string{"--user", "codelens-dev", "--", "sh", "-c", "cd /tmp && pwd"},
+		},
+		{
+			name:        "without user",
+			previewArgs: []string{"exec", "--", "sh", "-c", "cd /tmp && pwd"},
+			execArgs:    []string{"--", "sh", "-c", "cd /tmp && pwd"},
+		},
+		{
+			name:        "user simple command",
+			previewArgs: []string{"--user", "modern-go", "exec", "--", "id", "-un"},
+			execArgs:    []string{"--user", "modern-go", "--", "id", "-un"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			preview, err := PreviewExec(tc.previewArgs)
+			if err != nil {
+				t.Fatalf("preview %v: %v", tc.previewArgs, err)
+			}
+			fake := newExecFakeServer(t, "ok\n")
+			if _, stderr, err := runExecCLI(t, fake.server.URL, tc.execArgs); err != nil {
+				t.Fatalf("exec %v: %v (stderr: %s)", tc.execArgs, err, stderr)
+			}
+			got := fake.argvs()
+			if len(got) != 1 {
+				t.Fatalf("exec requests = %v, want exactly 1", got)
+			}
+			if !slices.Equal(preview.Argv, got[0]) {
+				t.Fatalf("preview argv = %v, want the wire argv %v", preview.Argv, got[0])
+			}
+		})
+	}
+}
