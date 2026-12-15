@@ -381,7 +381,8 @@ func TestResolveRemotePathDefaultsToTheMirroredPath(t *testing.T) {
 		want   string
 	}{
 		{name: "under home folds to ~", local: inside, want: pathfmt.TildeHome(inside)},
-		{name: "home itself", local: home, want: "~"},
+		// $HOME holds other checkouts, so it is not a leaf: it goes flat.
+		{name: "home itself", local: home, want: flatRemote(home)},
 		{name: "outside home stays absolute", local: "/opt/src/demo", want: "/opt/src/demo"},
 		{name: "explicit remote wins", local: inside, remote: "~/ws/x", want: "~/ws/x"},
 	}
@@ -575,4 +576,107 @@ type recordingFacts struct {
 
 func (f *recordingFacts) Facts(_ context.Context, remotePath string, _ gitp2p.FactsRequest) (gitp2p.Facts, error) {
 	return f.answer(remotePath), nil
+}
+
+// TestHasNestedCheckout: a workspace repository (holding other checkouts) must be
+// recognised, so it does not mirror itself into their parent directory.
+func TestHasNestedCheckout(t *testing.T) {
+	leaf := initGitRepo(t)
+	if hasNestedCheckout(leaf) {
+		t.Fatal("a plain repository must not look nested")
+	}
+
+	ws := t.TempDir()
+	writeFile(t, ws, "README.md", "workspace\n")
+	cmdRunGit(t, ws, "init", "-q", ".")
+	cmdRunGit(t, ws, "config", "user.email", "t@example.com")
+	cmdRunGit(t, ws, "config", "user.name", "t")
+	cmdRunGit(t, ws, "config", "core.hooksPath", filepath.Join(ws, ".git", "hooks-disabled"))
+	cmdRunGit(t, ws, "add", "-A")
+	cmdRunGit(t, ws, "commit", "-q", "-m", "init")
+	if err := os.MkdirAll(filepath.Join(ws, "external"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A nested checkout, gitignored like `external/` in the real workspace.
+	cmdRunGit(t, ws, "clone", "-q", leaf, filepath.Join(ws, "external", "dep"))
+	if !hasNestedCheckout(ws) {
+		t.Fatal("a workspace holding a nested checkout must be detected")
+	}
+}
+
+// TestResolveRemotePathNestedGoesFlat: for such a checkout the target is flat
+// straight away, with a notice saying why.
+func TestResolveRemotePathNestedGoesFlat(t *testing.T) {
+	t.Setenv("DEVNET_HOME", t.TempDir())
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	leaf := initGitRepo(t)
+	ws := filepath.Join(home, "dsh-test-ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(ws) })
+	cmdRunGit(t, ws, "init", "-q", ".")
+	cmdRunGit(t, ws, "config", "user.email", "t@example.com")
+	cmdRunGit(t, ws, "config", "user.name", "t")
+	cmdRunGit(t, ws, "config", "core.hooksPath", filepath.Join(ws, ".git", "hooks-disabled"))
+	writeFile(t, ws, "a.txt", "a\n")
+	cmdRunGit(t, ws, "add", "-A")
+	cmdRunGit(t, ws, "commit", "-q", "-m", "init")
+	if err := os.MkdirAll(filepath.Join(ws, "external"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmdRunGit(t, ws, "clone", "-q", leaf, filepath.Join(ws, "external", "dep"))
+
+	parsed := gitP2PArgs{Action: "sync", Local: ws}
+	if err := resolveRemotePathWith(context.Background(), nil, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if want := flatRemote(ws); parsed.Remote != want {
+		t.Fatalf("remote = %q, want the flat path %q", parsed.Remote, want)
+	}
+}
+
+// TestResolveRemotePathKeepsMirrorForLeafCheckouts guards the common case: a
+// checkout with no nested checkouts still mirrors.
+func TestResolveRemotePathKeepsMirrorForLeafCheckouts(t *testing.T) {
+	t.Setenv("DEVNET_HOME", t.TempDir())
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	leaf := filepath.Join(home, "leaf-repo")
+	if err := os.MkdirAll(leaf, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(leaf) })
+	cmdRunGit(t, leaf, "init", "-q", ".")
+	cmdRunGit(t, leaf, "config", "user.email", "t@example.com")
+	cmdRunGit(t, leaf, "config", "user.name", "t")
+	cmdRunGit(t, leaf, "config", "core.hooksPath", filepath.Join(leaf, ".git", "hooks-disabled"))
+	writeFile(t, leaf, "a.txt", "a\n")
+	cmdRunGit(t, leaf, "add", "-A")
+	cmdRunGit(t, leaf, "commit", "-q", "-m", "init")
+
+	parsed := gitP2PArgs{Action: "sync", Local: leaf}
+	if err := resolveRemotePathWith(context.Background(), nil, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if want := pathfmt.TildeHome(leaf); parsed.Remote != want {
+		t.Fatalf("remote = %q, want the mirror %q", parsed.Remote, want)
+	}
+}
+
+// writeFile creates a file under dir for the tests in this file.
+func writeFile(t *testing.T, dir, name, content string) {
+	t.Helper()
+	full := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }

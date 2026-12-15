@@ -794,7 +794,11 @@ func resolveRemotePathWith(ctx context.Context, probe gitp2p.FactsProvider, pars
 	if parsed.Remote == "" {
 		parsed.Remote = pathfmt.TildeHome(parsed.Local)
 		parsed.RemoteDerived = true
-		if probe != nil && !remoteFree(ctx, probe, parsed.Remote, parsed.User) {
+		if nested := hasNestedCheckout(parsed.Local); nested {
+			flat := flatRemote(parsed.Local)
+			fmt.Fprintf(os.Stderr, "notice: %s contains other checkouts; using %s\n", parsed.Local, flat)
+			parsed.Remote = flat
+		} else if probe != nil && !remoteFree(ctx, probe, parsed.Remote, parsed.User) {
 			// A mirrored path can be taken by the parent directory of another
 			// worktree (nested checkouts mirror nested). The flat path is the
 			// fallback: same identity in one directory name, never a parent.
@@ -834,6 +838,42 @@ func flatPathPart(localToplevel string) string {
 // checkout: the same information, flattened into one directory.
 func flatRemote(localToplevel string) string {
 	return "~/gitp2p/" + flatPathPart(localToplevel)
+}
+
+// hasNestedCheckout reports whether this checkout contains other git checkouts
+// (a workspace repository holding its dependencies, for instance). Such a
+// checkout must not mirror itself: its mirror would become the parent directory
+// of its children's mirrors, and git cannot put a worktree there.
+func hasNestedCheckout(local string) bool {
+	root := filepath.Clean(local)
+	found := false
+	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || found {
+			return nil // unreadable entries are not a reason to stop
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if path == root {
+			return nil
+		}
+		// A nested checkout is a directory carrying .git (a clone or a worktree).
+		if _, statErr := os.Stat(filepath.Join(path, ".git")); statErr == nil {
+			found = true
+			return filepath.SkipAll
+		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr == nil && strings.Count(rel, string(filepath.Separator)) >= 2 {
+			return filepath.SkipDir // bound the walk
+		}
+		switch name {
+		case "node_modules", "vendor":
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	return found
 }
 
 // remoteFree reports whether a target can hold a checkout. A path that is
