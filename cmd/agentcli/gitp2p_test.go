@@ -381,8 +381,7 @@ func TestResolveRemotePathDefaultsToTheMirroredPath(t *testing.T) {
 		want   string
 	}{
 		{name: "under home folds to ~", local: inside, want: pathfmt.TildeHome(inside)},
-		// $HOME holds other checkouts, so it is not a leaf: it goes flat.
-		{name: "home itself", local: home, want: flatRemote(home)},
+		{name: "home itself", local: home, want: "~"},
 		{name: "outside home stays absolute", local: "/opt/src/demo", want: "/opt/src/demo"},
 		{name: "explicit remote wins", local: inside, remote: "~/ws/x", want: "~/ws/x"},
 	}
@@ -510,65 +509,6 @@ func cmdRunGit(t *testing.T, dir string, args ...string) {
 	}
 }
 
-// TestFlatRemoteKeepsThePathInOneName: the fallback carries the same identity in
-// a single directory, so it can never be another worktree's parent.
-func TestFlatRemoteKeepsThePathInOneName(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip("no home directory")
-	}
-	cases := map[string]string{
-		filepath.Join(home, "Projects", "xhd2015", "working", "ai"): "~/gitp2p/Projects+xhd2015+working+ai",
-		filepath.Join(home, "src", "a+b"):                           "~/gitp2p/src+a++b", // "+" is escaped
-		home:                                                        "~/gitp2p/home",
-		"/opt/src/demo":                                             "~/gitp2p/opt+src+demo",
-	}
-	for local, want := range cases {
-		if got := flatRemote(local); got != want {
-			t.Fatalf("flatRemote(%q) = %q, want %q", local, got, want)
-		}
-		if strings.Contains(flatPathPart(local), "/") {
-			t.Fatalf("flatPathPart(%q) must be a single name", local)
-		}
-	}
-}
-
-// TestResolveRemotePathFallsBackWhenTheMirrorIsOccupied: a mirrored path held by
-// the parent directory of another worktree must not stop the loop — the flat path
-// takes over, with a notice.
-func TestResolveRemotePathFallsBackWhenTheMirrorIsOccupied(t *testing.T) {
-	t.Setenv("DEVNET_HOME", t.TempDir())
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip("no home directory")
-	}
-	local := filepath.Join(home, "Projects", "demo")
-	mirror := pathfmt.TildeHome(local)
-
-	var asked []string
-	fake := &recordingFacts{answer: func(remote string) gitp2p.Facts {
-		asked = append(asked, remote)
-		if remote == mirror {
-			return gitp2p.Facts{State: gitp2p.StatePathNotEmpty} // occupied
-		}
-		return gitp2p.Facts{State: gitp2p.StatePathMissing}
-	}}
-
-	parsed := gitP2PArgs{Action: "sync", Local: local}
-	if err := resolveRemotePathWith(context.Background(), fake, &parsed); err != nil {
-		t.Fatal(err)
-	}
-	if want := flatRemote(local); parsed.Remote != want {
-		t.Fatalf("remote = %q, want the flat fallback %q", parsed.Remote, want)
-	}
-	if !parsed.RemoteDerived {
-		t.Fatal("a fallback target is still derived")
-	}
-	if len(asked) < 2 || asked[0] != mirror {
-		t.Fatalf("the mirrored path must be probed first, asked %v", asked)
-	}
-}
-
 // recordingFacts answers a canned state per path, for the derivation tests.
 type recordingFacts struct {
 	answer func(remote string) gitp2p.Facts
@@ -578,42 +518,15 @@ func (f *recordingFacts) Facts(_ context.Context, remotePath string, _ gitp2p.Fa
 	return f.answer(remotePath), nil
 }
 
-// TestHasNestedCheckout: a workspace repository (holding other checkouts) must be
-// recognised, so it does not mirror itself into their parent directory.
-func TestHasNestedCheckout(t *testing.T) {
-	leaf := initGitRepo(t)
-	if hasNestedCheckout(leaf) {
-		t.Fatal("a plain repository must not look nested")
-	}
-
-	ws := t.TempDir()
-	writeFile(t, ws, "README.md", "workspace\n")
-	cmdRunGit(t, ws, "init", "-q", ".")
-	cmdRunGit(t, ws, "config", "user.email", "t@example.com")
-	cmdRunGit(t, ws, "config", "user.name", "t")
-	cmdRunGit(t, ws, "config", "core.hooksPath", filepath.Join(ws, ".git", "hooks-disabled"))
-	cmdRunGit(t, ws, "add", "-A")
-	cmdRunGit(t, ws, "commit", "-q", "-m", "init")
-	if err := os.MkdirAll(filepath.Join(ws, "external"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// A nested checkout, gitignored like `external/` in the real workspace.
-	cmdRunGit(t, ws, "clone", "-q", leaf, filepath.Join(ws, "external", "dep"))
-	if !hasNestedCheckout(ws) {
-		t.Fatal("a workspace holding a nested checkout must be detected")
-	}
-}
-
-// TestResolveRemotePathNestedGoesFlat: for such a checkout the target is flat
-// straight away, with a notice saying why.
-func TestResolveRemotePathNestedGoesFlat(t *testing.T) {
+// TestResolveRemotePathKeepsMirrorForNestedWorkspace: nesting is supported, so a
+// checkout that holds other checkouts still mirrors — no flattened detour.
+func TestResolveRemotePathKeepsMirrorForNestedWorkspace(t *testing.T) {
 	t.Setenv("DEVNET_HOME", t.TempDir())
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("no home directory")
 	}
-	leaf := initGitRepo(t)
-	ws := filepath.Join(home, "dsh-test-ws")
+	ws := filepath.Join(home, "dsh-nested-ws")
 	if err := os.MkdirAll(ws, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -625,6 +538,7 @@ func TestResolveRemotePathNestedGoesFlat(t *testing.T) {
 	writeFile(t, ws, "a.txt", "a\n")
 	cmdRunGit(t, ws, "add", "-A")
 	cmdRunGit(t, ws, "commit", "-q", "-m", "init")
+	leaf := initGitRepo(t)
 	if err := os.MkdirAll(filepath.Join(ws, "external"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -634,8 +548,8 @@ func TestResolveRemotePathNestedGoesFlat(t *testing.T) {
 	if err := resolveRemotePathWith(context.Background(), nil, &parsed); err != nil {
 		t.Fatal(err)
 	}
-	if want := flatRemote(ws); parsed.Remote != want {
-		t.Fatalf("remote = %q, want the flat path %q", parsed.Remote, want)
+	if want := pathfmt.TildeHome(ws); parsed.Remote != want {
+		t.Fatalf("remote = %q, want the mirror %q", parsed.Remote, want)
 	}
 }
 
@@ -681,16 +595,18 @@ func writeFile(t *testing.T, dir, name, content string) {
 	}
 }
 
-// TestStaleDerivedMappingIsDerivedAgain: a mapping written by an older rule must
-// not pin a target that is no longer derivable — the loop has to keep working
-// without the user deleting anything.
+// TestStaleDerivedMappingIsDerivedAgain: a mapping written by an older rule (the
+// flattened target) must not pin the checkout to it — the loop has to keep
+// working without the user deleting anything. The flattened layout is gone now
+// that nesting is supported, so the mirror is derived again.
 func TestStaleDerivedMappingIsDerivedAgain(t *testing.T) {
 	t.Setenv("DEVNET_HOME", t.TempDir())
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("no home directory")
 	}
-	// A workspace checkout: its flat target is the correct one today.
+	// A workspace checkout, whose record was written while nested checkouts were
+	// still pushed to a flattened target.
 	ws := filepath.Join(home, "dsh-ws-migrate")
 	if err := os.MkdirAll(ws, 0o755); err != nil {
 		t.Fatal(err)
@@ -709,18 +625,18 @@ func TestStaleDerivedMappingIsDerivedAgain(t *testing.T) {
 	}
 	cmdRunGit(t, ws, "clone", "-q", leaf, filepath.Join(ws, "external", "dep"))
 
-	// The stale entry: the mirror recorded before the nesting rule existed, with
-	// no explicit flag (that is exactly what the field looks like on disk today).
-	stale := pathfmt.TildeHome(ws)
+	// The stale entry: a derived (non-explicit) flattened target, exactly what the
+	// older version wrote.
+	stale := "~/gitp2p/Projects+dsh-ws-migrate"
 	saveMapping(pathMapping{Local: ws, Remote: stale, User: "modern-go"})
 
 	parsed := gitP2PArgs{Action: "sync", Local: ws}
 	if err := resolveRemotePathWith(context.Background(), nil, &parsed); err != nil {
 		t.Fatal(err)
 	}
-	want := flatRemote(ws)
+	want := pathfmt.TildeHome(ws)
 	if parsed.Remote != want {
-		t.Fatalf("remote = %q, want the re-derived %q", parsed.Remote, want)
+		t.Fatalf("remote = %q, want the re-derived mirror %q", parsed.Remote, want)
 	}
 	if parsed.User != "modern-go" {
 		t.Fatalf("user = %q, want the recorded user to survive", parsed.User)
@@ -807,58 +723,5 @@ func TestRecordedExplicitTargetThatCannotHoldACheckoutIsDerivedAgain(t *testing.
 	}
 	if parsed.RemoteExplicit {
 		t.Fatal("a re-derived target is not the user's explicit choice")
-	}
-}
-
-// TestSteadyStateStaysQuiet: once the target is the recorded one, running again
-// prints no notice — the derivation explanation belongs to the run that changed
-// something.
-func TestSteadyStateStaysQuiet(t *testing.T) {
-	t.Setenv("DEVNET_HOME", t.TempDir())
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip("no home directory")
-	}
-	ws := filepath.Join(home, "dsh-quiet-ws")
-	if err := os.MkdirAll(ws, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(ws) })
-	cmdRunGit(t, ws, "init", "-q", ".")
-	cmdRunGit(t, ws, "config", "user.email", "t@example.com")
-	cmdRunGit(t, ws, "config", "user.name", "t")
-	cmdRunGit(t, ws, "config", "core.hooksPath", filepath.Join(ws, ".git", "hooks-disabled"))
-	leaf := initGitRepo(t)
-	if err := os.MkdirAll(filepath.Join(ws, "external"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cmdRunGit(t, ws, "clone", "-q", leaf, filepath.Join(ws, "external", "dep"))
-
-	// First run records the flat target and explains it.
-	first := gitP2PArgs{Action: "sync", Local: ws}
-	out := captureStderr(t, func() {
-		if err := resolveRemotePathWith(context.Background(), nil, &first); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if !strings.Contains(out, "contains other checkouts") {
-		t.Fatalf("first run must explain the target, said %q", out)
-	}
-	if first.Remote != flatRemote(ws) {
-		t.Fatalf("remote = %q", first.Remote)
-	}
-
-	// Second run: same target on record, so silence.
-	second := gitP2PArgs{Action: "sync", Local: ws}
-	out = captureStderr(t, func() {
-		if err := resolveRemotePathWith(context.Background(), nil, &second); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if strings.TrimSpace(out) != "" {
-		t.Fatalf("a steady-state run must stay quiet, said %q", out)
-	}
-	if second.Remote != first.Remote {
-		t.Fatalf("remote changed between runs: %q -> %q", first.Remote, second.Remote)
 	}
 }
