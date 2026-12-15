@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/xhd2015/ai-critic/client"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/gitp2p"
@@ -28,22 +30,28 @@ Actions:
 
 Options:
   --local DIR   local checkout (default: current directory)
-  --remote PATH checkout on the server (absolute, or relative to --user's home)
+  --remote PATH checkout on the server (absolute, or relative to --user's home);
+                omitted: the recorded mapping for --local, else <--user home>/workspaces/<name>
   --user NAME   run the server-side probe as that user
   --exclude PAT skip this path prefix (repeatable); defaults: .build/ artifacts/
                 node_modules/ dist/
   --force-match-local
                 (sync) overwrite the server checkout even when that discards
-                work only it had; the server backs it up first
+                work only it had; the server backs it up first. Also creates a
+                missing (or empty) server path: the repository is cached under
+                the server's repos dir (matched by remote.origin.url), a git
+                worktree is added from that cache on the same branch, and this
+                machine's uncommitted changes are copied in
   --dry-run     (sync) print the plan, change nothing
   --max-mb N    (sync) refuse payloads larger than N MiB (default 64)
   --json        machine-readable output (no ANSI)
   -h, --help
 
 How it works: the local side is read with plain git; the server reports its
-state in one exec call, and the commits a comparison or a sync needs travel
-through the server's own git endpoint (/api/gitp2p), so no port is opened and
-nothing dials back to this machine.
+state as JSON over its own endpoint (/api/gitp2p), and the commits a comparison
+or a sync needs travel the same way, so no port is opened and nothing dials back
+to this machine. The server path is always a worktree: the first sync makes it
+one from a cached clone, later syncs are incremental.
 
 A sync never discards work that exists only on the server: it refuses unless the
 server's working tree is untouched, or holds exactly what a previous sync put
@@ -136,12 +144,11 @@ func runGitP2P(resolve func() (*client.Client, error), args []string) error {
 		}
 		parsed.Local = wd
 	}
-	if parsed.Remote == "" {
-		return fmt.Errorf("gitp2p: --remote is required")
-	}
-
 	cli, err := resolve()
 	if err != nil {
+		return err
+	}
+	if err := resolveRemotePath(cli, &parsed); err != nil {
 		return err
 	}
 	if parsed.Action == "sync" {
@@ -154,13 +161,15 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 	// status needs the same comparison sync performs, so run it as a dry run:
 	// one implementation, so the two verbs can never drift apart.
 	res, err := gitp2p.Sync(context.Background(), gitp2p.SyncOptions{
-		Local:    parsed.Local,
-		Remote:   parsed.Remote,
-		Excludes: parsed.Excludes,
-		DryRun:   true,
-		Facts:    &httpFacts{cli: cli, user: parsed.User},
-		Fetcher:  &httpFetcher{cli: cli},
-		Uploader: &httpUploader{cli: cli},
+		Local:       parsed.Local,
+		Remote:      parsed.Remote,
+		User:        parsed.User,
+		Excludes:    parsed.Excludes,
+		DryRun:      true,
+		Facts:       &httpFacts{cli: cli, user: parsed.User},
+		Fetcher:     &httpFetcher{cli: cli},
+		Uploader:    &httpUploader{cli: cli},
+		Initializer: &httpInitializer{cli: cli, user: parsed.User},
 	})
 	conflict, isConflict := err.(*gitp2p.ConflictError)
 	if err != nil && !isConflict {
@@ -272,15 +281,17 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		maxBytes = 64 << 20
 	}
 	res, err := gitp2p.Sync(context.Background(), gitp2p.SyncOptions{
-		Local:    parsed.Local,
-		Remote:   parsed.Remote,
-		Excludes: parsed.Excludes,
-		DryRun:   parsed.DryRun,
-		Force:    parsed.Force,
-		MaxBytes: maxBytes,
-		Facts:    &httpFacts{cli: cli, user: parsed.User},
-		Fetcher:  &httpFetcher{cli: cli},
-		Uploader: &httpUploader{cli: cli},
+		Local:       parsed.Local,
+		Remote:      parsed.Remote,
+		User:        parsed.User,
+		Excludes:    parsed.Excludes,
+		DryRun:      parsed.DryRun,
+		Force:       parsed.Force,
+		MaxBytes:    maxBytes,
+		Facts:       &httpFacts{cli: cli, user: parsed.User},
+		Fetcher:     &httpFetcher{cli: cli},
+		Uploader:    &httpUploader{cli: cli},
+		Initializer: &httpInitializer{cli: cli, user: parsed.User},
 	})
 	if err != nil {
 		if conflict, ok := err.(*gitp2p.ConflictError); ok {
@@ -334,6 +345,9 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		fmt.Printf("state    already in sync\n")
 		return nil
 	}
+	if res.Init != nil {
+		printInit(os.Stdout, res.Init)
+	}
 	if parsed.DryRun {
 		if len(res.Discards) > 0 {
 			fmt.Printf("discard  %d server path(s): %s\n", len(res.Discards), summarise(conflictPaths(res.Discards), 5))
@@ -366,6 +380,38 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 	}
 	fmt.Printf("state    synced\n")
 	return nil
+}
+
+// printInit reports what a first sync had to set up.
+func printInit(w io.Writer, init *gitp2p.InitReport) {
+	cache := init.Cache
+	switch {
+	case cache.Created:
+		fmt.Fprintf(w, "cache    %s  (created, origin %s)\n", cache.Cache, cache.Origin)
+	case cache.Reused:
+		fmt.Fprintf(w, "cache    %s  (reused, origin %s)\n", cache.Cache, cache.Origin)
+	default:
+		fmt.Fprintf(w, "cache    %s\n", cache.Cache)
+	}
+	switch {
+	case init.CloneBytes > 0:
+		fmt.Fprintf(w, "clone    %s into the cache\n", humanBytes(init.CloneBytes))
+	case cache.HasCommit:
+		fmt.Fprintf(w, "clone    0 B (commit already in the cache)\n")
+	}
+	wt := init.Worktree
+	branch := wt.Branch
+	if wt.Detached {
+		branch = "detached"
+	}
+	if wt.Created {
+		fmt.Fprintf(w, "worktree %s  (branch %s)\n", wt.Path, branch)
+	} else {
+		fmt.Fprintf(w, "worktree %s  (already a checkout)\n", wt.Path)
+	}
+	if wt.Warning != "" {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", wt.Warning)
+	}
 }
 
 // printConflicts names the paths a sync would overwrite, with the reason, so the
@@ -518,6 +564,223 @@ func (f *httpFetcher) Fetch(ctx context.Context, remotePath, sha, dstDir string)
 		return fmt.Errorf("git fetch: %v\n%s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// mappingFile is where "this local checkout lives there" is remembered, so a
+// later run needs neither --remote nor --user.
+func mappingFile() string {
+	home := os.Getenv("DEVNET_HOME")
+	if home == "" {
+		userHome, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		home = filepath.Join(userHome, ".devnet")
+	}
+	return filepath.Join(home, "path-mapping.json")
+}
+
+type pathMapping struct {
+	Local     string `json:"local"`
+	Remote    string `json:"remote"`
+	User      string `json:"user,omitempty"`
+	Origin    string `json:"origin,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
+type pathMappingFile struct {
+	Version  int           `json:"version"`
+	Mappings []pathMapping `json:"mappings"`
+}
+
+func loadMappings() pathMappingFile {
+	file := mappingFile()
+	out := pathMappingFile{Version: 1}
+	if file == "" {
+		return out
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return out
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		return pathMappingFile{Version: 1}
+	}
+	return out
+}
+
+// lookupMapping finds a recorded remote path for localDir (and user, when given).
+func lookupMapping(localDir, user string) (pathMapping, bool) {
+	localAbs, _ := filepath.Abs(localDir)
+	for _, m := range loadMappings().Mappings {
+		if m.Local != localAbs {
+			continue
+		}
+		if user != "" && m.User != "" && m.User != user {
+			continue
+		}
+		return m, true
+	}
+	return pathMapping{}, false
+}
+
+// saveMapping records (or refreshes) one entry.
+func saveMapping(m pathMapping) {
+	file := mappingFile()
+	if file == "" {
+		return
+	}
+	localAbs, err := filepath.Abs(m.Local)
+	if err == nil {
+		m.Local = localAbs
+	}
+	m.UpdatedAt = time.Now().Format(time.RFC3339)
+
+	current := loadMappings()
+	replaced := false
+	for i := range current.Mappings {
+		if current.Mappings[i].Local == m.Local {
+			current.Mappings[i] = m
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		current.Mappings = append(current.Mappings, m)
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return
+	}
+	if b, err := json.MarshalIndent(current, "", "  "); err == nil {
+		_ = os.WriteFile(file, append(b, '\n'), 0o644)
+	}
+}
+
+// resolveRemotePath fills in --remote when it was omitted: a recorded mapping
+// wins, otherwise the path is <user home>/workspaces/<basename> and is recorded.
+func resolveRemotePath(cli *client.Client, parsed *gitP2PArgs) error {
+	if parsed.Remote != "" {
+		return nil
+	}
+	if m, ok := lookupMapping(parsed.Local, parsed.User); ok {
+		parsed.Remote = m.Remote
+		if parsed.User == "" {
+			parsed.User = m.User
+		}
+		return nil
+	}
+	if parsed.User == "" {
+		return fmt.Errorf("gitp2p: --remote is required (or pass --user once, so a path can be mapped)")
+	}
+	origin := localOrigin(parsed.Local)
+	var home gitp2p.HomeInfo
+	if err := (&httpInitializer{cli: cli, user: parsed.User}).postJSON(context.Background(),
+		"/api/gitp2p/_cache/home", gitp2p.HomeRequest{User: parsed.User}, &home); err != nil {
+		return err
+	}
+	if home.Home == "" {
+		return fmt.Errorf("gitp2p: cannot determine %s's home directory", parsed.User)
+	}
+	parsed.Remote = filepath.Join(home.Home, "workspaces", filepath.Base(filepath.Clean(parsed.Local)))
+	saveMapping(pathMapping{
+		Local: parsed.Local, Remote: parsed.Remote, User: parsed.User, Origin: origin,
+	})
+	return nil
+}
+
+// localOrigin reads the local remote.origin.url ("" when there is none).
+func localOrigin(dir string) string {
+	out, err := exec.Command("git", "-C", dir, "config", "--get", "remote.origin.url").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// httpInitializer talks to the cache and init endpoints. It is only used when a
+// forced sync targets a path that does not exist yet.
+type httpInitializer struct {
+	cli  *client.Client
+	user string
+}
+
+func (i *httpInitializer) postJSON(ctx context.Context, path string, body any, out any) error {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	httpReq, err := i.cli.NewRequest(http.MethodPost, path, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	httpReq = httpReq.WithContext(ctx)
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := i.cli.Do(httpReq)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s failed (%d): %s", path, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return json.Unmarshal(raw, out)
+}
+
+func (i *httpInitializer) LookupCache(ctx context.Context, req gitp2p.CacheRequest) (gitp2p.CacheInfo, error) {
+	var out gitp2p.CacheInfo
+	if req.User == "" {
+		req.User = i.user
+	}
+	err := i.postJSON(ctx, "/api/gitp2p/_cache/lookup", req, &out)
+	return out, err
+}
+
+func (i *httpInitializer) PushCache(ctx context.Context, cache string, bundle []byte) error {
+	var out map[string]string
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	metaPart, err := mw.CreateFormField("meta")
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(metaPart).Encode(map[string]string{"cache": cache}); err != nil {
+		return err
+	}
+	bundlePart, err := mw.CreateFormFile("bundle", "cache.bundle")
+	if err != nil {
+		return err
+	}
+	if _, err := bundlePart.Write(bundle); err != nil {
+		return err
+	}
+	if err := mw.Close(); err != nil {
+		return err
+	}
+	httpReq, err := i.cli.NewRequest(http.MethodPost, "/api/gitp2p/_cache/fetch", &body)
+	if err != nil {
+		return err
+	}
+	httpReq = httpReq.WithContext(ctx)
+	httpReq.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := i.cli.Do(httpReq)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("cache fetch failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return json.Unmarshal(raw, &out)
+}
+
+func (i *httpInitializer) InitWorktree(ctx context.Context, req gitp2p.InitRequest) (gitp2p.InitResult, error) {
+	var out gitp2p.InitResult
+	// The target path travels in the URL, like every other per-checkout call.
+	path := "/api/gitp2p/" + gitp2p.EncodeRepo(req.Target) + "/init"
+	err := i.postJSON(ctx, path, req, &out)
+	return out, err
 }
 
 // httpUploader posts the plan and the bundle as multipart/form-data: the meta

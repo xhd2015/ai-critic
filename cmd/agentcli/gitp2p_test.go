@@ -1,6 +1,7 @@
 package agentcli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -242,5 +243,74 @@ func TestSummarise(t *testing.T) {
 	got := summarise([]string{"a", "b", "c", "d", "e", "f", "g"}, 5)
 	if !strings.Contains(got, "+2 more") {
 		t.Fatalf("summarise long = %q", got)
+	}
+}
+
+// TestPathMappingRoundTrip: a mapped remote path is remembered, so a later run
+// needs neither --remote nor --user for that checkout.
+func TestPathMappingRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("DEVNET_HOME", home)
+
+	local := t.TempDir()
+	if _, ok := lookupMapping(local, ""); ok {
+		t.Fatal("a fresh mapping file must be empty")
+	}
+	saveMapping(pathMapping{Local: local, Remote: "/work/users/u/workspaces/x", User: "u", Origin: "github.com/a/x"})
+	got, ok := lookupMapping(local, "")
+	if !ok {
+		t.Fatal("the mapping was not saved")
+	}
+	if got.Remote != "/work/users/u/workspaces/x" || got.User != "u" {
+		t.Fatalf("mapping = %+v", got)
+	}
+	// A different user does not reuse another user's remote path.
+	if _, ok := lookupMapping(local, "someone-else"); ok {
+		t.Fatal("a mapping for user u must not answer for another user")
+	}
+	// Saving again replaces rather than duplicates.
+	saveMapping(pathMapping{Local: local, Remote: "/work/users/u/workspaces/y", User: "u"})
+	if _, ok := lookupMapping(local, "u"); !ok {
+		t.Fatal("mapping lost after re-save")
+	}
+	f := loadMappings()
+	if len(f.Mappings) != 1 {
+		t.Fatalf("%d mappings, want 1", len(f.Mappings))
+	}
+	if f.Mappings[0].Remote != "/work/users/u/workspaces/y" {
+		t.Fatalf("mapping = %+v", f.Mappings[0])
+	}
+}
+
+// TestPrintInitNamesTheCache: the first sync has to say where the objects came
+// from and what it created.
+func TestPrintInitNamesTheCache(t *testing.T) {
+	var buf bytes.Buffer
+	printInit(&buf, &gitp2p.InitReport{
+		RemoteState: gitp2p.StatePathMissing,
+		Cache: gitp2p.CacheInfo{
+			Origin: "github.com/xhd2015/demo", Cache: "/work/repos/demo", Created: true,
+		},
+		CloneBytes: 12 << 20,
+		Worktree:   gitp2p.InitResult{Path: "/work/users/u/workspaces/demo", Branch: "master", Created: true},
+	})
+	out := buf.String()
+	for _, want := range []string{"/work/repos/demo", "created", "12.0 MiB", "/work/users/u/workspaces/demo", "master"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("init output %q is missing %q", out, want)
+		}
+	}
+
+	buf.Reset()
+	printInit(&buf, &gitp2p.InitReport{
+		Cache:    gitp2p.CacheInfo{Origin: "o", Cache: "/work/repos/demo", Reused: true, HasCommit: true},
+		Worktree: gitp2p.InitResult{Path: "/t", Branch: "master", Detached: true, Created: true, Warning: "branch busy"},
+	})
+	out = buf.String()
+	if !strings.Contains(out, "reused") || !strings.Contains(out, "0 B") {
+		t.Fatalf("reused cache output = %q", out)
+	}
+	if !strings.Contains(out, "detached") {
+		t.Fatalf("detached worktree not named: %q", out)
 	}
 }
