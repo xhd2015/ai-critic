@@ -38,8 +38,9 @@ Options (must come before the command):
                                  path is used as-is, and a relative path is
                                  taken from that home. Default: the user's home
                                  with --user, the server's directory without.
-  --with-tmp-credential L:R      upload local file L to remote path R for the
-                                 duration of this command only (repeatable).
+  --with-tmp-credential L:R      lend local file L to the remote path R for the
+                                 duration of this command only (repeatable). Use
+                                 it instead of copying a secret to the pod.
                                  R may be absolute, "~/..." or relative to the
                                  target user's home. The file is created fresh
                                  (never overwriting an existing path) and is
@@ -55,7 +56,7 @@ Examples:
   remote-agent exec sh -c 'echo hi; sleep 1'
   remote-agent exec -- sh -c 'echo hi; sleep 1'
   remote-agent exec --user codelens-dev --dir '~/repos/x' go build ./...
-  remote-agent exec --user codelens-dev --with-tmp-credential ~/.ssh/k:~/.ssh/k git clone git@host:repo.git
+  remote-agent exec --with-tmp-credential ~/.npmrc:~/.npmrc npm publish
 `
 
 // execInherited carries the exec flags already parsed at the top level.
