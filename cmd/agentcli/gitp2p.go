@@ -197,6 +197,7 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 			for _, detail := range conflict.Detail {
 				fmt.Fprintf(os.Stderr, "  %s\n", detail)
 			}
+			printConflicts(res.Conflicts)
 			return &ExitError{Code: 2}
 		}
 		if res.Noop {
@@ -290,6 +291,7 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 				fmt.Fprintf(os.Stderr, "  %s\n", detail)
 			}
 			if parsed.Force {
+				printConflicts(res.Conflicts)
 				fmt.Fprintf(os.Stderr, "hint: nothing on the server was changed\n")
 			} else {
 				fmt.Fprintf(os.Stderr, "hint: nothing on the server was changed; re-run with --force-match-local to replace them (the server keeps a backup)\n")
@@ -333,6 +335,9 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		return nil
 	}
 	if parsed.DryRun {
+		if len(res.Discards) > 0 {
+			fmt.Printf("discard  %d server path(s): %s\n", len(res.Discards), summarise(conflictPaths(res.Discards), 5))
+		}
 		fmt.Printf("dry-run  would send %s (%s)\n", res.Action, humanBytes(res.Bytes))
 		return nil
 	}
@@ -361,6 +366,42 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 	}
 	fmt.Printf("state    synced\n")
 	return nil
+}
+
+// printConflicts names the paths a sync would overwrite, with the reason, so the
+// decision to force can be made from the output alone.
+func printConflicts(conflicts []gitp2p.Conflict) {
+	if len(conflicts) == 0 {
+		return
+	}
+	const limit = 10
+	for i, c := range conflicts {
+		if i == limit {
+			fmt.Fprintf(os.Stderr, "  +%d more path(s)\n", len(conflicts)-limit)
+			break
+		}
+		if c.Reason == "both-edited" {
+			fmt.Fprintf(os.Stderr, "  %s  both sides edited (local %s, server %s)\n",
+				c.Path, shortBlob(c.Local), shortBlob(c.Remote))
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "  %s  %s\n", c.Path, c.Reason)
+	}
+}
+
+func conflictPaths(conflicts []gitp2p.Conflict) []string {
+	paths := make([]string, 0, len(conflicts))
+	for _, c := range conflicts {
+		paths = append(paths, c.Path)
+	}
+	return paths
+}
+
+func shortBlob(blob string) string {
+	if blob == "" {
+		return "absent"
+	}
+	return shortSHA(blob)
 }
 
 // ignoredLine summarises which ignore rules took part, so a surprising
@@ -461,7 +502,11 @@ type httpFetcher struct{ cli *client.Client }
 func (f *httpFetcher) Fetch(ctx context.Context, remotePath, sha, dstDir string) error {
 	remote := fmt.Sprintf("%s/api/gitp2p/%s",
 		strings.TrimRight(f.cli.Server, "/"), gitp2p.EncodeRepo(remotePath))
-	args := []string{"-C", dstDir}
+	args := []string{"-C", dstDir,
+		// A stalled connection must fail instead of hanging the command.
+		"-c", "http.lowSpeedLimit=1000",
+		"-c", "http.lowSpeedTime=60",
+	}
 	if f.cli.Token != "" {
 		args = append(args, "-c", "http.extraHeader=Authorization: Bearer "+f.cli.Token)
 	}
