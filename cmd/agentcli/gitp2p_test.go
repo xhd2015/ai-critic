@@ -809,3 +809,56 @@ func TestRecordedExplicitTargetThatCannotHoldACheckoutIsDerivedAgain(t *testing.
 		t.Fatal("a re-derived target is not the user's explicit choice")
 	}
 }
+
+// TestSteadyStateStaysQuiet: once the target is the recorded one, running again
+// prints no notice — the derivation explanation belongs to the run that changed
+// something.
+func TestSteadyStateStaysQuiet(t *testing.T) {
+	t.Setenv("DEVNET_HOME", t.TempDir())
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	ws := filepath.Join(home, "dsh-quiet-ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(ws) })
+	cmdRunGit(t, ws, "init", "-q", ".")
+	cmdRunGit(t, ws, "config", "user.email", "t@example.com")
+	cmdRunGit(t, ws, "config", "user.name", "t")
+	cmdRunGit(t, ws, "config", "core.hooksPath", filepath.Join(ws, ".git", "hooks-disabled"))
+	leaf := initGitRepo(t)
+	if err := os.MkdirAll(filepath.Join(ws, "external"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmdRunGit(t, ws, "clone", "-q", leaf, filepath.Join(ws, "external", "dep"))
+
+	// First run records the flat target and explains it.
+	first := gitP2PArgs{Action: "sync", Local: ws}
+	out := captureStderr(t, func() {
+		if err := resolveRemotePathWith(context.Background(), nil, &first); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "contains other checkouts") {
+		t.Fatalf("first run must explain the target, said %q", out)
+	}
+	if first.Remote != flatRemote(ws) {
+		t.Fatalf("remote = %q", first.Remote)
+	}
+
+	// Second run: same target on record, so silence.
+	second := gitP2PArgs{Action: "sync", Local: ws}
+	out = captureStderr(t, func() {
+		if err := resolveRemotePathWith(context.Background(), nil, &second); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if strings.TrimSpace(out) != "" {
+		t.Fatalf("a steady-state run must stay quiet, said %q", out)
+	}
+	if second.Remote != first.Remote {
+		t.Fatalf("remote changed between runs: %q -> %q", first.Remote, second.Remote)
+	}
+}

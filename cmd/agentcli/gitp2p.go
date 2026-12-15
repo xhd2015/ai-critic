@@ -805,15 +805,18 @@ func resolveRemotePathWith(ctx context.Context, probe gitp2p.FactsProvider, pars
 		explicit = true
 	case hasMapping && mapping.Explicit:
 		fmt.Fprintf(os.Stderr, "notice: recorded target %s cannot hold a checkout; deriving instead\n", mapping.Remote)
-		deriveRemoteTarget(ctx, probe, parsed)
+		why := deriveRemoteTarget(ctx, probe, parsed)
+		announceTarget(mapping.Remote, parsed.Remote, why)
 	default:
 		// No usable recorded choice. A mapping written by an older version holds a
 		// derived path that the rules may no longer produce; derive again and say
 		// so, rather than failing on a directory that was never the user's choice.
-		deriveRemoteTarget(ctx, probe, parsed)
+		why := deriveRemoteTarget(ctx, probe, parsed)
 		if hasMapping && mapping.Remote != "" && mapping.Remote != parsed.Remote {
 			fmt.Fprintf(os.Stderr, "notice: recorded target %s was derived by an older rule; now using %s\n",
 				mapping.Remote, parsed.Remote)
+		} else {
+			announceTarget(mapping.Remote, parsed.Remote, why)
 		}
 	}
 	parsed.RemoteExplicit = explicit
@@ -830,22 +833,34 @@ func resolveRemotePathWith(ctx context.Context, probe gitp2p.FactsProvider, pars
 // deriveRemoteTarget picks a target from the checkout's own shape: a checkout
 // that holds other checkouts goes flat (it must not own their directory), a
 // plain one mirrors its path, and a mirror that is occupied falls back to flat.
-func deriveRemoteTarget(ctx context.Context, probe gitp2p.FactsProvider, parsed *gitP2PArgs) {
+// It returns why the target is not the plain mirror, for the caller to announce
+// once the choice is known to have changed.
+func deriveRemoteTarget(ctx context.Context, probe gitp2p.FactsProvider, parsed *gitP2PArgs) string {
 	parsed.Remote = pathfmt.TildeHome(parsed.Local)
 	parsed.RemoteDerived = true
 	if hasNestedCheckout(parsed.Local) {
 		flat := flatRemote(parsed.Local)
-		fmt.Fprintf(os.Stderr, "notice: %s contains other checkouts; using %s\n", parsed.Local, flat)
 		parsed.Remote = flat
-		return
+		return fmt.Sprintf("%s contains other checkouts", parsed.Local)
 	}
 	if probe != nil && !remoteFree(ctx, probe, parsed.Remote, parsed.User) {
 		flat := flatRemote(parsed.Local)
 		if remoteFree(ctx, probe, flat, parsed.User) {
-			fmt.Fprintf(os.Stderr, "notice: %s is not a git checkout; using %s instead\n", parsed.Remote, flat)
+			reason := fmt.Sprintf("%s is not a git checkout", parsed.Remote)
 			parsed.Remote = flat
+			return reason
 		}
 	}
+	return ""
+}
+
+// announceTarget prints a notice only when the target is not what was recorded:
+// a steady-state run stays quiet.
+func announceTarget(recorded, chosen, why string) {
+	if why == "" || recorded == chosen {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "notice: %s; using %s\n", why, chosen)
 }
 
 // flatPathPart turns a checkout path into one directory name: "/" becomes "+"
