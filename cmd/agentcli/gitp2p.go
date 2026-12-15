@@ -34,7 +34,9 @@ Options:
                 directory; running from a subdirectory prints a notice)
   --remote PATH checkout on the server. Default: this checkout's own path with
                 $HOME folded to "~", i.e. mirrored under --user's home — so two
-                checkouts never share a remote directory
+                checkouts never share a remote directory. When that mirrored
+                path is taken (nested checkouts mirror nested), the same path
+                flattened into ~/gitp2p/<a+b+c> is used instead
   --user NAME   pod user to run as (default: root, which has no toolchain)
   --exclude PAT skip this path prefix (repeatable); defaults: .build/ artifacts/
                 node_modules/ dist/
@@ -769,6 +771,16 @@ func samePath(a, b string) bool {
 // $HOME/Projects/x becomes <user home>/Projects/x. Two checkouts therefore get
 // two remote directories instead of sharing one.
 func resolveRemotePath(cli *client.Client, parsed *gitP2PArgs) error {
+	var probe gitp2p.FactsProvider
+	if cli != nil {
+		probe = &httpFacts{cli: cli, user: parsed.User}
+	}
+	return resolveRemotePathWith(context.Background(), probe, parsed)
+}
+
+// resolveRemotePathWith derives the target without a client, so the rules stay
+// testable: probe answers whether a path can hold a checkout.
+func resolveRemotePathWith(ctx context.Context, probe gitp2p.FactsProvider, parsed *gitP2PArgs) error {
 	// A recorded mapping wins over the derivation: an explicit --remote or --user
 	// given once keeps being used.
 	if m, ok := lookupMapping(parsed.Local, parsed.User); ok {
@@ -782,6 +794,16 @@ func resolveRemotePath(cli *client.Client, parsed *gitP2PArgs) error {
 	if parsed.Remote == "" {
 		parsed.Remote = pathfmt.TildeHome(parsed.Local)
 		parsed.RemoteDerived = true
+		if probe != nil && !remoteFree(ctx, probe, parsed.Remote, parsed.User) {
+			// A mirrored path can be taken by the parent directory of another
+			// worktree (nested checkouts mirror nested). The flat path is the
+			// fallback: same identity in one directory name, never a parent.
+			flat := flatRemote(parsed.Local)
+			if remoteFree(ctx, probe, flat, parsed.User) {
+				fmt.Fprintf(os.Stderr, "notice: %s is not a git checkout; using %s instead\n", parsed.Remote, flat)
+				parsed.Remote = flat
+			}
+		}
 	}
 	if parsed.Action == "sync" && !parsed.DryRun {
 		saveMapping(pathMapping{
@@ -790,6 +812,44 @@ func resolveRemotePath(cli *client.Client, parsed *gitP2PArgs) error {
 		})
 	}
 	return nil
+}
+
+// flatPathPart turns a checkout path into one directory name: "/" becomes "+"
+// and a literal "+" is doubled, so the mapping stays unique and, unlike the
+// mirrored path, can never contain another worktree.
+func flatPathPart(localToplevel string) string {
+	rel := localToplevel
+	if tilted := pathfmt.TildeHome(localToplevel); strings.HasPrefix(tilted, "~/") {
+		rel = strings.TrimPrefix(tilted, "~/")
+	} else if tilted == "~" {
+		rel = "home"
+	} else {
+		rel = strings.TrimPrefix(localToplevel, "/")
+	}
+	rel = strings.ReplaceAll(rel, "+", "++")
+	return strings.ReplaceAll(rel, "/", "+")
+}
+
+// flatRemote is the fallback target when the mirrored path cannot hold a
+// checkout: the same information, flattened into one directory.
+func flatRemote(localToplevel string) string {
+	return "~/gitp2p/" + flatPathPart(localToplevel)
+}
+
+// remoteFree reports whether a target can hold a checkout. A path that is
+// already a checkout, or missing entirely, is mine to use; a directory holding
+// something else (another worktree's parent, for instance) is not.
+func remoteFree(ctx context.Context, facts gitp2p.FactsProvider, remote, user string) bool {
+	f, err := facts.Facts(ctx, remote, gitp2p.FactsRequest{Mode: gitp2p.IgnoreUnion, User: user})
+	if err != nil {
+		return true // let the verb report the real failure
+	}
+	switch f.State {
+	case gitp2p.StatePathNotEmpty:
+		return false
+	default:
+		return true
+	}
 }
 
 // localOrigin reads the local remote.origin.url ("" when there is none).

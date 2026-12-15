@@ -508,3 +508,71 @@ func cmdRunGit(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 }
+
+// TestFlatRemoteKeepsThePathInOneName: the fallback carries the same identity in
+// a single directory, so it can never be another worktree's parent.
+func TestFlatRemoteKeepsThePathInOneName(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	cases := map[string]string{
+		filepath.Join(home, "Projects", "xhd2015", "working", "ai"): "~/gitp2p/Projects+xhd2015+working+ai",
+		filepath.Join(home, "src", "a+b"):                           "~/gitp2p/src+a++b", // "+" is escaped
+		home:                                                        "~/gitp2p/home",
+		"/opt/src/demo":                                             "~/gitp2p/opt+src+demo",
+	}
+	for local, want := range cases {
+		if got := flatRemote(local); got != want {
+			t.Fatalf("flatRemote(%q) = %q, want %q", local, got, want)
+		}
+		if strings.Contains(flatPathPart(local), "/") {
+			t.Fatalf("flatPathPart(%q) must be a single name", local)
+		}
+	}
+}
+
+// TestResolveRemotePathFallsBackWhenTheMirrorIsOccupied: a mirrored path held by
+// the parent directory of another worktree must not stop the loop — the flat path
+// takes over, with a notice.
+func TestResolveRemotePathFallsBackWhenTheMirrorIsOccupied(t *testing.T) {
+	t.Setenv("DEVNET_HOME", t.TempDir())
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	local := filepath.Join(home, "Projects", "demo")
+	mirror := pathfmt.TildeHome(local)
+
+	var asked []string
+	fake := &recordingFacts{answer: func(remote string) gitp2p.Facts {
+		asked = append(asked, remote)
+		if remote == mirror {
+			return gitp2p.Facts{State: gitp2p.StatePathNotEmpty} // occupied
+		}
+		return gitp2p.Facts{State: gitp2p.StatePathMissing}
+	}}
+
+	parsed := gitP2PArgs{Action: "sync", Local: local}
+	if err := resolveRemotePathWith(context.Background(), fake, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if want := flatRemote(local); parsed.Remote != want {
+		t.Fatalf("remote = %q, want the flat fallback %q", parsed.Remote, want)
+	}
+	if !parsed.RemoteDerived {
+		t.Fatal("a fallback target is still derived")
+	}
+	if len(asked) < 2 || asked[0] != mirror {
+		t.Fatalf("the mirrored path must be probed first, asked %v", asked)
+	}
+}
+
+// recordingFacts answers a canned state per path, for the derivation tests.
+type recordingFacts struct {
+	answer func(remote string) gitp2p.Facts
+}
+
+func (f *recordingFacts) Facts(_ context.Context, remotePath string, _ gitp2p.FactsRequest) (gitp2p.Facts, error) {
+	return f.answer(remotePath), nil
+}
