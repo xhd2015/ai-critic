@@ -26,6 +26,7 @@
 package exec
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -34,6 +35,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -64,6 +66,11 @@ type ExecRequest struct {
 	// TmpCredentials are installed before the command starts and removed when
 	// it finishes (including client disconnect, panic and server restart).
 	TmpCredentials []tmpcred.File `json:"tmp_credentials,omitempty"`
+
+	// Stdin is handed to the child as its standard input, which is how a script
+	// travels without local quoting. Attaching it is announced with the
+	// X-Exec-Stdin response header.
+	Stdin []byte `json:"stdin,omitempty"`
 }
 
 type execControlMessage struct {
@@ -99,6 +106,10 @@ var execWSUpgrader = websocket.Upgrader{
 
 const execClientDisconnectGracePeriod = 500 * time.Millisecond
 
+// maxExecStdinBytes mirrors client.MaxExecStdin: the body is base64 inside the
+// JSON request, so the cap keeps one request small.
+const maxExecStdinBytes = 4 << 20
+
 // RegisterAPI registers the /api/exec endpoint.
 func RegisterAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/exec", handleExec)
@@ -118,6 +129,11 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Argv) == 0 {
 		writeJSONError(w, http.StatusBadRequest, "argv must contain at least the binary name")
+		return
+	}
+	if len(req.Stdin) > maxExecStdinBytes {
+		writeJSONError(w, http.StatusBadRequest,
+			fmt.Sprintf("stdin is %d bytes, above the %d byte limit", len(req.Stdin), maxExecStdinBytes))
 		return
 	}
 
@@ -151,7 +167,16 @@ func handleExec(w http.ResponseWriter, r *http.Request) {
 	ctxCmd := exec.CommandContext(ctx, prepared.Path, prepared.Args[1:]...)
 	ctxCmd.Env = prepared.Env
 	ctxCmd.Dir = prepared.Dir
+	if req.Stdin != nil {
+		ctxCmd.Stdin = bytes.NewReader(req.Stdin)
+	}
 	proc.SetProcessGroup(ctxCmd)
+
+	// Announce that stdin was attached: a client that sent one and does not see
+	// this header knows it is talking to a server that ignored the field.
+	if req.Stdin != nil {
+		w.Header().Set("X-Exec-Stdin", strconv.Itoa(len(req.Stdin)))
+	}
 
 	// Switch response to NDJSON streaming BEFORE we start writing events.
 	stream := ndjsonstream.NewWriter(w)

@@ -77,6 +77,10 @@ type ExecPreview struct {
 	User string
 	// Dir is the directory the command would start in (empty = default).
 	Dir string
+	// ScriptFromStdin means no command was given: the run would execute
+	// `bash -l` with whatever script arrives on stdin. A preview never reads
+	// stdin (it would consume the script).
+	ScriptFromStdin bool
 	// Credentials are the LOCAL:REMOTE pairs as written on the command line.
 	Credentials []string
 	// Argv is the final argv sent to the server (already runuser-wrapped).
@@ -106,9 +110,12 @@ func PreviewExec(args []string) (ExecPreview, error) {
 		return ExecPreview{}, err
 	}
 	cmd = stripLeadingDashDash(cmd)
-	argv := cmd
-	if len(cmd) > 0 {
-		argv = wrapExecArgv(flags, cmd)
+	scriptFromStdin := len(cmd) == 0
+	if scriptFromStdin {
+		cmd = scriptShellArgv
 	}
-	return ExecPreview{User: flags.User, Dir: flags.Dir, Credentials: flags.Credentials, Argv: argv}, nil
+	return ExecPreview{
+		User: flags.User, Dir: flags.Dir, Credentials: flags.Credentials,
+		Argv: wrapExecArgv(flags, cmd), ScriptFromStdin: scriptFromStdin,
+	}, nil
 }

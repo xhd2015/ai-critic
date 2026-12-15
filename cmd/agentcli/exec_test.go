@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,8 +31,9 @@ func execArgs(serverURL string, args []string) []string {
 type execFakeServer struct {
 	server *httptest.Server
 
-	mu      sync.Mutex
-	reqArgv [][]string
+	mu       sync.Mutex
+	reqArgv  [][]string
+	reqStdin []byte
 }
 
 func newExecFakeServer(t *testing.T, stdout string) *execFakeServer {
@@ -49,9 +52,14 @@ func newExecFakeServer(t *testing.T, stdout string) *execFakeServer {
 		}
 		fake.mu.Lock()
 		fake.reqArgv = append(fake.reqArgv, req.Argv)
+		fake.reqStdin = req.Stdin
 		fake.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/x-ndjson")
+		if req.Stdin != nil {
+			// A server that honours stdin says so; the client checks.
+			w.Header().Set("X-Exec-Stdin", strconv.Itoa(len(req.Stdin)))
+		}
 		if stdout != "" {
 			writeTestExecEvent(t, w, client.ExecEvent{Type: "stdout", Data: stdout})
 		}
@@ -70,6 +78,12 @@ func writeTestExecEvent(t *testing.T, w http.ResponseWriter, ev client.ExecEvent
 	if _, err := fmt.Fprintf(w, "%s\n", data); err != nil {
 		t.Errorf("write exec event: %v", err)
 	}
+}
+
+func (f *execFakeServer) stdin() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return string(f.reqStdin)
 }
 
 func (f *execFakeServer) argvs() [][]string {
@@ -209,6 +223,11 @@ func TestRunExecSeparatorEndToEnd(t *testing.T) {
 // runuserPrefix is the fixed head wrapRunuserArgv places in front of the user
 // argv. Each element is load-bearing (see runuserLoginShell); a change here is a
 // behaviour change, not a refactor, so the tests pin all seven.
+// runuserPrefixDir is runuserPrefix with the inner cd replaced, for --dir cases.
+func runuserPrefixDir(user, shell string) []string {
+	return []string{"/sbin/runuser", "-u", user, "--", "bash", "-lc", shell, "_"}
+}
+
 func runuserPrefix(user string) []string {
 	return []string{"/sbin/runuser", "-u", user, "--", "bash", "-lc", `cd "$HOME" && exec "$@"`, "_"}
 }
@@ -425,4 +444,149 @@ func TestParseExecArgsDir(t *testing.T) {
 	if _, _, err := parseExecArgs([]string{"--dir", "~other/x", "id"}, execInherited{}); err == nil {
 		t.Fatal("expected a rejection for a ~user path")
 	}
+}
+
+// withStdin replaces os.Stdin for one call: a pipe is what a heredoc looks like
+// to the CLI, and it is never a terminal.
+func withStdin(t *testing.T, content string) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Write from a goroutine: a pipe holds 64 KiB, and an oversize-stdin test
+	// would deadlock waiting for a reader that has not started yet.
+	go func() {
+		_, _ = w.WriteString(content)
+		_ = w.Close()
+	}()
+	prev := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = prev
+		_ = r.Close()
+	})
+}
+
+// TestRunExecScriptFromStdin: no command means "run this script", handed to a
+// login shell of the target user, in the requested directory.
+func TestRunExecScriptFromStdin(t *testing.T) {
+	fake := newExecFakeServer(t, "ran\n")
+	withStdin(t, "set -e\necho hi\n")
+
+	stdout, stderr, err := runExecCLI(t, fake.server.URL, []string{"--user", "modern-go", "--dir", "~/ws/x"})
+	if err != nil {
+		t.Fatalf("exec: %v (stderr: %s)", err, stderr)
+	}
+	if stdout != "ran\n" {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	argvs := fake.argvs()
+	if len(argvs) != 1 {
+		t.Fatalf("requests = %v", argvs)
+	}
+	want := append(runuserPrefixDir("modern-go", `cd "$HOME"/'ws/x' && exec "$@"`), "bash", "-l")
+	if !slices.Equal(argvs[0], want) {
+		t.Fatalf("wire argv = %v, want %v", argvs[0], want)
+	}
+	if got := fake.stdin(); got != "set -e\necho hi\n" {
+		t.Fatalf("stdin on the wire = %q", got)
+	}
+}
+
+// TestRunExecStdinGoesToTheCommand: with a command, the same stdin is that
+// command's input, not a script.
+func TestRunExecStdinGoesToTheCommand(t *testing.T) {
+	fake := newExecFakeServer(t, "3\n")
+	withStdin(t, "a\nb\nc\n")
+
+	if _, stderr, err := runExecCLI(t, fake.server.URL, []string{"wc", "-l"}); err != nil {
+		t.Fatalf("exec: %v (stderr: %s)", err, stderr)
+	}
+	if got := fake.argvs(); !slices.Equal(got[0], []string{"wc", "-l"}) {
+		t.Fatalf("wire argv = %v", got[0])
+	}
+	if got := fake.stdin(); got != "a\nb\nc\n" {
+		t.Fatalf("stdin on the wire = %q", got)
+	}
+}
+
+// TestRunExecNoCommandNoStdinFailsLocally: an empty pipe with no command must
+// not become a silent no-op that exits 0.
+func TestRunExecNoCommandNoStdinFailsLocally(t *testing.T) {
+	fake := newExecFakeServer(t, "")
+	withStdin(t, "")
+
+	_, _, err := runExecCLI(t, fake.server.URL, nil)
+	if err == nil {
+		t.Fatal("expected a local error")
+	}
+	if !strings.Contains(err.Error(), "script on stdin") {
+		t.Fatalf("error = %v", err)
+	}
+	if len(fake.argvs()) != 0 {
+		t.Fatalf("nothing may be sent: %v", fake.argvs())
+	}
+}
+
+// TestRunExecRejectsOversizeStdin keeps one request small.
+func TestRunExecRejectsOversizeStdin(t *testing.T) {
+	fake := newExecFakeServer(t, "")
+	withStdin(t, strings.Repeat("x", client.MaxExecStdin+1))
+
+	_, _, err := runExecCLI(t, fake.server.URL, nil)
+	if err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("error = %v", err)
+	}
+	if len(fake.argvs()) != 0 {
+		t.Fatalf("nothing may be sent: %v", fake.argvs())
+	}
+}
+
+// TestRunExecStdinNeedsAServerThatSupportsIt: an older server ignores the field,
+// which would run the script nowhere; the client must say so.
+func TestRunExecStdinNeedsAServerThatSupportsIt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// No X-Exec-Stdin header: exactly what a pre-stdin server returns.
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		writeTestExecEvent(t, w, client.ExecEvent{Type: "exit"})
+	}))
+	t.Cleanup(srv.Close)
+	withStdin(t, "echo hi\n")
+
+	_, _, err := runExecCLI(t, srv.URL, nil)
+	if err == nil || !strings.Contains(err.Error(), "ignored stdin") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// TestPreviewExecScriptFromStdin: a dry run describes the shape and never reads
+// stdin (it would swallow the script).
+func TestPreviewExecScriptFromStdin(t *testing.T) {
+	preview, err := PreviewExec([]string{"--user", "modern-go", "--dir", "~/ws/x", "exec"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preview.ScriptFromStdin {
+		t.Fatal("ScriptFromStdin = false")
+	}
+	want := append(runuserPrefixDir("modern-go", `cd "$HOME"/'ws/x' && exec "$@"`), "bash", "-l")
+	if !slices.Equal(preview.Argv, want) {
+		t.Fatalf("argv = %v, want %v", preview.Argv, want)
+	}
+}
+
+// TestMain detaches the test binary from the ambient stdin: exec now reads a
+// piped stdin, and an inherited pipe that never reaches EOF would block every
+// unrelated test. Tests that need input install their own with withStdin.
+func TestMain(m *testing.M) {
+	if null, err := os.Open(os.DevNull); err == nil {
+		prev := os.Stdin
+		os.Stdin = null
+		code := m.Run()
+		os.Stdin = prev
+		_ = null.Close()
+		os.Exit(code)
+	}
+	os.Exit(m.Run())
 }

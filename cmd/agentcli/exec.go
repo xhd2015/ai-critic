@@ -2,6 +2,7 @@ package agentcli
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -50,6 +51,16 @@ Options (must come before the command):
 
 The same two flags are also accepted before the subcommand
 ('remote-agent --user NAME exec ...'); flags given after 'exec' win.
+
+A command-less exec runs the script that arrives on stdin, so a multi-line
+script needs no local quoting at all (indent the heredoc body freely, the shell
+does not):
+
+remote-agent exec --user me --dir '~/ws/x' <<'EOF'
+set -e
+go vet ./...
+go test ./...
+EOF
 
 Examples:
   remote-agent exec ls -la /tmp
@@ -250,6 +261,38 @@ func buildTmpCredentials(pairs []string) ([]client.ExecTmpCredential, error) {
 	return out, nil
 }
 
+// scriptShellArgv is what a command-less `exec` runs: a login shell reading the
+// script from stdin.
+var scriptShellArgv = []string{"bash", "-l"}
+
+// readExecStdin reads a piped stdin, so a script can be handed over without any
+// local quoting. A terminal is never read (that would hang waiting for EOF);
+// with no command the input has to be non-empty, or nothing would run.
+func readExecStdin(scriptMode bool) ([]byte, error) {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		if scriptMode {
+			return nil, fmt.Errorf("exec requires <BINARY> [ARGS...], or a script on stdin: " +
+				"exec <<'EOF' … EOF; see 'remote-agent exec --help'")
+		}
+		return nil, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, client.MaxExecStdin+1))
+	if err != nil {
+		return nil, fmt.Errorf("read stdin: %w", err)
+	}
+	if len(data) > client.MaxExecStdin {
+		return nil, fmt.Errorf("stdin is larger than %d MiB; run the file on the server instead", client.MaxExecStdin>>20)
+	}
+	if len(data) == 0 {
+		if scriptMode {
+			return nil, fmt.Errorf("exec requires <BINARY> [ARGS...], or a script on stdin: " +
+				"exec <<'EOF' … EOF; see 'remote-agent exec --help'")
+		}
+		return nil, nil
+	}
+	return data, nil
+}
+
 // runExec is the client-side implementation of 'remote-agent exec'.
 //
 // Arguments after the command are forwarded verbatim, so users can pass flags
@@ -266,8 +309,16 @@ func runExec(resolve func() (*client.Client, error), args []string, inh execInhe
 		return err
 	}
 	rest = stripLeadingDashDash(rest)
-	if len(rest) == 0 {
-		return fmt.Errorf("exec requires <BINARY> [ARGS...]; see 'remote-agent exec --help'")
+	scriptMode := len(rest) == 0
+
+	// A piped stdin becomes the command's input. With no command at all the
+	// script itself is the command, run by a login shell of the target user.
+	stdinBytes, err := readExecStdin(scriptMode)
+	if err != nil {
+		return err
+	}
+	if scriptMode {
+		rest = scriptShellArgv
 	}
 
 	argv := wrapExecArgv(flags, rest)
@@ -287,6 +338,7 @@ func runExec(resolve func() (*client.Client, error), args []string, inh execInhe
 	}
 
 	exitCode, err := cli.Exec(client.ExecRequest{
+		Stdin:          stdinBytes,
 		Argv:           argv,
 		User:           flags.User,
 		TmpCredentials: creds,

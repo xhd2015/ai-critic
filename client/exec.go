@@ -12,6 +12,10 @@ import (
 
 // ExecRequest is the body of POST /api/exec. Kept in sync with the server's
 // server/exec.ExecRequest.
+// MaxExecStdin caps the stdin payload a command may receive: a script is small,
+// and the body travels base64-encoded inside the JSON request.
+const MaxExecStdin = 4 << 20
+
 type ExecRequest struct {
 	Argv []string `json:"argv"`
 
@@ -22,6 +26,11 @@ type ExecRequest struct {
 	// TmpCredentials are installed for the duration of this one command and
 	// removed afterwards.
 	TmpCredentials []ExecTmpCredential `json:"tmp_credentials,omitempty"`
+
+	// Stdin is handed to the remote process as its standard input, so a script
+	// can travel without any local quoting. The server confirms it with the
+	// X-Exec-Stdin response header; a server that predates this field ignores it.
+	Stdin []byte `json:"stdin,omitempty"`
 }
 
 // ExecTmpCredential is one short-lived credential file. It is an alias of the
@@ -77,6 +86,11 @@ func (c *Client) Exec(req ExecRequest, handler ExecHandler) (int, error) {
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return 0, readAPIError(resp)
+	}
+	// A server that does not know the field ignores it, and the remote command
+	// would run with no input at all: fail loudly instead of doing nothing.
+	if len(req.Stdin) > 0 && resp.Header.Get("X-Exec-Stdin") == "" {
+		return 0, fmt.Errorf("exec: the server ignored stdin (it is older than this client); deploy a matching server build")
 	}
 
 	scanner := bufio.NewScanner(resp.Body)
