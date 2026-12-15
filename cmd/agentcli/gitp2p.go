@@ -341,12 +341,14 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 	fmt.Printf("files    %s\n", filesLine(res, filesEqual))
 	fmt.Printf("ignored  %s\n", ignoredLine(res.Mode, res.EffectiveIgnored, res.LocalIgnored, res.Remote.Ignored))
 
+	// A first sync reports what it set up before anything else: it may well be a
+	// noop afterwards (the cache already held the commit and nothing is dirty).
+	if res.Init != nil {
+		printInit(os.Stdout, res.Init)
+	}
 	if res.Noop {
 		fmt.Printf("state    already in sync\n")
 		return nil
-	}
-	if res.Init != nil {
-		printInit(os.Stdout, res.Init)
 	}
 	if parsed.DryRun {
 		if len(res.Discards) > 0 {
