@@ -1051,7 +1051,7 @@ func resolveRemotePathWith(ctx context.Context, probe gitp2p.FactsProvider, pars
 		parsed.User = mapping.User
 	}
 	usable := func(remote string) bool {
-		return probe == nil || remoteFree(ctx, probe, remote, parsed.User)
+		return probe == nil || remoteUsable(ctx, probe, remote, parsed)
 	}
 
 	explicit := parsed.Remote != ""
@@ -1062,7 +1062,7 @@ func resolveRemotePathWith(ctx context.Context, probe gitp2p.FactsProvider, pars
 		parsed.Remote = mapping.Remote
 		explicit = true
 	case hasMapping && mapping.Explicit:
-		fmt.Fprintf(os.Stderr, "notice: recorded target %s cannot hold a checkout; deriving instead\n", mapping.Remote)
+		fmt.Fprintf(os.Stderr, "notice: recorded target %s cannot be used (not a checkout, or owned by another one); deriving instead\n", mapping.Remote)
 		why := deriveRemoteTarget(ctx, probe, parsed)
 		announceTarget(mapping.Remote, parsed.Remote, why)
 	default:
@@ -1106,20 +1106,22 @@ func announceTarget(recorded, chosen, why string) {
 	fmt.Fprintf(os.Stderr, "notice: %s; using %s\n", why, chosen)
 }
 
-// remoteFree reports whether a target can hold a checkout. A path that is
-// already a checkout, or missing entirely, is mine to use; a directory holding
-// something else (another worktree's parent, for instance) is not.
-func remoteFree(ctx context.Context, facts gitp2p.FactsProvider, remote, user string) bool {
-	f, err := facts.Facts(ctx, remote, gitp2p.FactsRequest{Mode: gitp2p.IgnoreUnion, User: user})
+// remoteUsable reports whether a recorded target can still be used by this
+// checkout: it has to be able to hold a checkout, and if it already belongs to
+// another checkout that record is stale — the mapping is a memory, not a
+// contract, so the target is derived again instead of failing on every run.
+func remoteUsable(ctx context.Context, facts gitp2p.FactsProvider, remote string, parsed *gitP2PArgs) bool {
+	f, err := facts.Facts(ctx, remote, gitp2p.FactsRequest{Mode: gitp2p.IgnoreUnion, User: parsed.User})
 	if err != nil {
 		return true // let the verb report the real failure
 	}
-	switch f.State {
-	case gitp2p.StatePathNotEmpty:
+	if f.State == gitp2p.StatePathNotEmpty {
 		return false
-	default:
-		return true
 	}
+	if f.Mapping != nil && !f.Mapping.Matches(parsed.Local, hostname()) {
+		return false
+	}
+	return true
 }
 
 // localOrigin reads the local remote.origin.url ("" when there is none).

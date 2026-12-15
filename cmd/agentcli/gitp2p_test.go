@@ -790,3 +790,54 @@ func TestFanOutFlagsParse(t *testing.T) {
 		t.Fatalf("defaults = %+v %v", parsed, err)
 	}
 }
+
+// TestRecordedTargetOwnedByAnotherCheckoutIsDerivedAgain: a remembered explicit
+// target that another checkout has since claimed must not make every sync fail —
+// the mapping is a memory, so the target is derived again and the run works.
+func TestRecordedTargetOwnedByAnotherCheckoutIsDerivedAgain(t *testing.T) {
+	t.Setenv("DEVNET_HOME", t.TempDir())
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	local := filepath.Join(home, "dsh-owned-elsewhere")
+	if err := os.MkdirAll(local, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(local) })
+	cmdRunGit(t, local, "init", "-q", ".")
+	cmdRunGit(t, local, "config", "user.email", "t@example.com")
+	cmdRunGit(t, local, "config", "user.name", "t")
+	cmdRunGit(t, local, "config", "core.hooksPath", filepath.Join(local, ".git", "hooks-disabled"))
+	writeFile(t, local, "a.txt", "a\n")
+	cmdRunGit(t, local, "add", "-A")
+	cmdRunGit(t, local, "commit", "-q", "-m", "init")
+
+	// A recorded explicit target, now owned by a different checkout (this is what
+	// an old experiment leaves behind on a real machine).
+	poisoned := "~/Projects/someone-elses-workspace"
+	saveMapping(pathMapping{Local: local, Remote: poisoned, User: "modern-go", Explicit: true})
+	probe := &recordingFacts{answer: func(remote string) gitp2p.Facts {
+		if remote == poisoned {
+			return gitp2p.Facts{
+				State:   gitp2p.StatePathRepo,
+				Mapping: &gitp2p.Owner{Source: "/Users/xhd2015/other/checkout", Host: "mac-a"},
+			}
+		}
+		return gitp2p.Facts{State: gitp2p.StatePathMissing}
+	}}
+	parsed := gitP2PArgs{Action: "sync", Local: local}
+	if err := resolveRemotePathWith(context.Background(), probe, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if want := pathfmt.TildeHome(local); parsed.Remote != want {
+		t.Fatalf("remote = %q, want the derived %q", parsed.Remote, want)
+	}
+	if parsed.RemoteExplicit {
+		t.Fatal("a re-derived target is not the user's explicit choice")
+	}
+	// And the record is repaired, so the next run is quiet.
+	if m, ok := lookupMapping(local, ""); !ok || m.Remote != parsed.Remote || m.Explicit {
+		t.Fatalf("mapping = %+v", m)
+	}
+}
