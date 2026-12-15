@@ -33,6 +33,11 @@ Options (must come before the command):
                                  quotes and spaces survive. A script must be
                                  wrapped explicitly: --user NAME ... exec --
                                  bash -lc '<script>'.
+  --dir DIR                      working directory for the command: "~/..." is
+                                 relative to the target user's home, an absolute
+                                 path is used as-is, and a relative path is
+                                 taken from that home. Default: the user's home
+                                 with --user, the server's directory without.
   --with-tmp-credential L:R      upload local file L to remote path R for the
                                  duration of this command only (repeatable).
                                  R may be absolute, "~/..." or relative to the
@@ -49,7 +54,7 @@ Examples:
   remote-agent exec ls -la /tmp
   remote-agent exec sh -c 'echo hi; sleep 1'
   remote-agent exec -- sh -c 'echo hi; sleep 1'
-  remote-agent exec --user codelens-dev bash -lc 'cd ~/repos/x && go build ./...'
+  remote-agent exec --user codelens-dev --dir '~/repos/x' go build ./...
   remote-agent exec --user codelens-dev --with-tmp-credential ~/.ssh/k:~/.ssh/k git clone git@host:repo.git
 `
 
@@ -57,11 +62,13 @@ Examples:
 type execInherited struct {
 	User        string
 	Credentials []string
+	Dir         string
 }
 
 type execFlags struct {
 	User        string
 	Credentials []string
+	Dir         string
 }
 
 // isExecFlagToken reports whether s starts a known exec-level flag (or the
@@ -70,7 +77,7 @@ func isExecFlagToken(s string) bool {
 	if s == "--" {
 		return true
 	}
-	for _, name := range []string{"--user", "--with-tmp-credential"} {
+	for _, name := range []string{"--user", "--with-tmp-credential", "--dir"} {
 		if s == name || strings.HasPrefix(s, name+"=") {
 			return true
 		}
@@ -83,16 +90,17 @@ func isExecFlagToken(s string) bool {
 // our flags the whole argument list is the remote command (historical
 // behaviour: 'exec ls -la' and 'exec --version' are forwarded untouched).
 func parseExecArgs(args []string, inh execInherited) (execFlags, []string, error) {
-	flags := execFlags{User: inh.User, Credentials: append([]string(nil), inh.Credentials...)}
+	flags := execFlags{User: inh.User, Credentials: append([]string(nil), inh.Credentials...), Dir: inh.Dir}
 	if len(args) == 0 || !isExecFlagToken(args[0]) {
 		return flags, args, nil
 	}
 
-	var user string
+	var user, dir string
 	var creds []string
 	rest, err := lessflags.
 		String("--user", &user).
 		StringSlice("--with-tmp-credential", &creds).
+		String("--dir", &dir).
 		StopOnFirstArg().
 		Parse(args)
 	if err != nil {
@@ -104,7 +112,51 @@ func parseExecArgs(args []string, inh execInherited) (execFlags, []string, error
 	if len(creds) > 0 {
 		flags.Credentials = creds
 	}
+	if dir != "" {
+		if err := validateExecDir(dir); err != nil {
+			return execFlags{}, nil, err
+		}
+		flags.Dir = dir
+	}
 	return flags, rest, nil
+}
+
+// validateExecDir rejects a "~user/..." path: the wrapper can only expand "~"
+// against the home of the user it already switched to.
+func validateExecDir(dir string) error {
+	if strings.HasPrefix(dir, "~") && dir != "~" && !strings.HasPrefix(dir, "~/") {
+		return fmt.Errorf("--dir %q: only ~/, an absolute path, or a path relative to the user's home is supported", dir)
+	}
+	return nil
+}
+
+// dirShellFragment renders --dir for the shell wrapper. `~` is bound to the home
+// of the user the wrapper has already switched to, so the client never needs to
+// know that path: "~/x" becomes "$HOME"/x.
+func dirShellFragment(dir string) string {
+	switch {
+	case dir == "~":
+		return `"$HOME"`
+	case strings.HasPrefix(dir, "~/"):
+		return `"$HOME"/` + shellSingleQuote(dir[2:])
+	case strings.HasPrefix(dir, "/"):
+		return shellSingleQuote(dir)
+	default:
+		return `"$HOME"/` + shellSingleQuote(dir)
+	}
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// execLoginShell is the script the wrapper hands to `bash -lc`: start in the
+// requested directory, then exec the argv that follows untouched.
+func execLoginShell(dir string) string {
+	if dir == "" {
+		return runuserLoginShell
+	}
+	return "cd " + dirShellFragment(dir) + ` && exec "$@"`
 }
 
 // runuserLoginShell is the inner shell wrapper that carries argv across the
@@ -133,8 +185,32 @@ const runuserLoginShell = `cd "$HOME" && exec "$@"`
 // wrapRunuserArgv runs the command as another user through a login shell so
 // the target user's ~/.profile applies, forwarding argv element-for-element.
 func wrapRunuserArgv(user string, argv []string) []string {
-	wrapped := []string{"/sbin/runuser", "-u", user, "--", "bash", "-lc", runuserLoginShell, "_"}
+	return wrapRunuserArgvIn(user, "", argv)
+}
+
+// wrapRunuserArgvIn runs the command as user, starting in dir ("" = the user's
+// home, which is where the wrapper always started before --dir existed).
+func wrapRunuserArgvIn(user, dir string, argv []string) []string {
+	wrapped := []string{"/sbin/runuser", "-u", user, "--", "bash", "-lc", execLoginShell(dir), "_"}
 	return append(wrapped, argv...)
+}
+
+// wrapDirArgv applies --dir without --user: the server runs the command as
+// itself, so the directory has to come from a shell wrapper here.
+func wrapDirArgv(dir string, argv []string) []string {
+	if dir == "" {
+		return argv
+	}
+	wrapped := []string{"/bin/bash", "-lc", execLoginShell(dir), "_"}
+	return append(wrapped, argv...)
+}
+
+// wrapExecArgv picks the right wrapper for the flags that were given.
+func wrapExecArgv(flags execFlags, argv []string) []string {
+	if flags.User != "" {
+		return wrapRunuserArgvIn(flags.User, flags.Dir, argv)
+	}
+	return wrapDirArgv(flags.Dir, argv)
 }
 
 // buildTmpCredentials reads every local:remote pair and obfuscates the bytes.
@@ -193,10 +269,7 @@ func runExec(resolve func() (*client.Client, error), args []string, inh execInhe
 		return fmt.Errorf("exec requires <BINARY> [ARGS...]; see 'remote-agent exec --help'")
 	}
 
-	argv := rest
-	if flags.User != "" {
-		argv = wrapRunuserArgv(flags.User, rest)
-	}
+	argv := wrapExecArgv(flags, rest)
 	creds, err := buildTmpCredentials(flags.Credentials)
 	if err != nil {
 		return err

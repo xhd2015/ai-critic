@@ -75,6 +75,8 @@ func withShowSkillHelp(help string) string {
 type ExecPreview struct {
 	// User is the remote user the command would run as (may be empty).
 	User string
+	// Dir is the directory the command would start in (empty = default).
+	Dir string
 	// Credentials are the LOCAL:REMOTE pairs as written on the command line.
 	Credentials []string
 	// Argv is the final argv sent to the server (already runuser-wrapped).
@@ -85,11 +87,12 @@ type ExecPreview struct {
 // subcommand, without reading credential files or contacting any server. It
 // exists so wrappers (devnet) can show a truthful dry run.
 func PreviewExec(args []string) (ExecPreview, error) {
-	var user string
+	var user, dir string
 	var creds []string
 	rest, err := lessflags.
 		String("--user", &user).
 		StringSlice("--with-tmp-credential", &creds).
+		String("--dir", &dir).
 		StopOnFirstArg().
 		Parse(args)
 	if err != nil {
@@ -98,14 +101,14 @@ func PreviewExec(args []string) (ExecPreview, error) {
 	if len(rest) == 0 || rest[0] != "exec" {
 		return ExecPreview{}, fmt.Errorf("preview: expected the exec subcommand, got %v", rest)
 	}
-	flags, cmd, err := parseExecArgs(rest[1:], execInherited{User: user, Credentials: creds})
+	flags, cmd, err := parseExecArgs(rest[1:], execInherited{User: user, Credentials: creds, Dir: dir})
 	if err != nil {
 		return ExecPreview{}, err
 	}
 	cmd = stripLeadingDashDash(cmd)
 	argv := cmd
-	if flags.User != "" && len(cmd) > 0 {
-		argv = wrapRunuserArgv(flags.User, cmd)
+	if len(cmd) > 0 {
+		argv = wrapExecArgv(flags, cmd)
 	}
-	return ExecPreview{User: flags.User, Credentials: flags.Credentials, Argv: argv}, nil
+	return ExecPreview{User: flags.User, Dir: flags.Dir, Credentials: flags.Credentials, Argv: argv}, nil
 }

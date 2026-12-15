@@ -360,3 +360,69 @@ func TestPreviewExecMatchesRunExec(t *testing.T) {
 		})
 	}
 }
+
+// TestExecDirShellFragment: --dir is rendered into the wrapper script, so "~"
+// has to become the home of the user the wrapper already switched to.
+func TestExecDirShellFragment(t *testing.T) {
+	cases := map[string]string{
+		"":                       `cd "$HOME" && exec "$@"`,
+		"~":                      `cd "$HOME" && exec "$@"`,
+		"~/workspaces/ai-critic": `cd "$HOME"/'workspaces/ai-critic' && exec "$@"`,
+		"/work/repos/ai-critic":  `cd '/work/repos/ai-critic' && exec "$@"`,
+		"workspaces/ai-critic":   `cd "$HOME"/'workspaces/ai-critic' && exec "$@"`,
+		"~/dir with space":       `cd "$HOME"/'dir with space' && exec "$@"`,
+		"~/it's-here":            `cd "$HOME"/'it'\''s-here' && exec "$@"`,
+	}
+	for dir, want := range cases {
+		if got := execLoginShell(dir); got != want {
+			t.Fatalf("execLoginShell(%q)\n got %s\nwant %s", dir, got, want)
+		}
+	}
+}
+
+// TestWrapExecArgvDir covers the three shapes: user+dir, dir only, neither.
+func TestWrapExecArgvDir(t *testing.T) {
+	cmd := []string{"go", "test", "./..."}
+
+	withUser := wrapExecArgv(execFlags{User: "modern-go", Dir: "~/ws/x"}, cmd)
+	want := append([]string{"/sbin/runuser", "-u", "modern-go", "--", "bash", "-lc",
+		`cd "$HOME"/'ws/x' && exec "$@"`, "_"}, cmd...)
+	if !slices.Equal(withUser, want) {
+		t.Fatalf("user+dir argv = %v", withUser)
+	}
+
+	dirOnly := wrapExecArgv(execFlags{Dir: "/work/x"}, cmd)
+	wantDir := append([]string{"/bin/bash", "-lc", `cd '/work/x' && exec "$@"`, "_"}, cmd...)
+	if !slices.Equal(dirOnly, wantDir) {
+		t.Fatalf("dir-only argv = %v", dirOnly)
+	}
+
+	plain := wrapExecArgv(execFlags{}, cmd)
+	if !slices.Equal(plain, cmd) {
+		t.Fatalf("no flags must leave argv untouched: %v", plain)
+	}
+}
+
+// TestParseExecArgsDir: --dir is accepted before and after the command begins,
+// and the later one wins, like --user.
+func TestParseExecArgsDir(t *testing.T) {
+	flags, rest, err := parseExecArgs([]string{"--dir", "~/a", "id"}, execInherited{Dir: "~/inherited"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flags.Dir != "~/a" || len(rest) != 1 || rest[0] != "id" {
+		t.Fatalf("flags=%+v rest=%v", flags, rest)
+	}
+	// inherited value applies when the exec level does not override it
+	flags, _, err = parseExecArgs([]string{"id"}, execInherited{Dir: "~/inherited"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flags.Dir != "~/inherited" {
+		t.Fatalf("inherited dir lost: %+v", flags)
+	}
+	// a ~user path cannot be resolved for another user
+	if _, _, err := parseExecArgs([]string{"--dir", "~other/x", "id"}, execInherited{}); err == nil {
+		t.Fatal("expected a rejection for a ~user path")
+	}
+}

@@ -50,6 +50,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	var port int
 	var execUser string
 	var execCreds []string
+	var execDir string
 	var showSkill bool
 	tokenSpecified := hasGlobalFlag(args, "--token")
 
@@ -58,6 +59,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 		String("--token", &token).
 		String("--user", &execUser).
 		StringSlice("--with-tmp-credential", &execCreds).
+		String("--dir", &execDir).
 		Bool("--show-skill", &showSkill)
 	if profile.Name != "local-agent" {
 		// Aliases name another remote server; local-agent has exactly one.
@@ -105,8 +107,8 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	cmd := args[0]
 	rest := args[1:]
 
-	if cmd != "exec" && (execUser != "" || len(execCreds) > 0) {
-		return fmt.Errorf("--user and --with-tmp-credential are only supported for exec (got %q)", cmd)
+	if cmd != "exec" && (execUser != "" || len(execCreds) > 0 || execDir != "") {
+		return fmt.Errorf("--user, --dir and --with-tmp-credential are only supported for exec (got %q)", cmd)
 	}
 
 	resolve := func() (*client.Client, error) {
@@ -158,7 +160,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	case "local":
 		return runLocal(rest)
 	case "exec":
-		return runExec(resolve, rest, execInherited{User: execUser, Credentials: execCreds})
+		return runExec(resolve, rest, execInherited{User: execUser, Credentials: execCreds, Dir: execDir})
 	case "request":
 		return runRequest(resolve, rest)
 	case "bash":
