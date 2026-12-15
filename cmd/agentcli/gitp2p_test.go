@@ -5,11 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/gitp2p"
+	"github.com/xhd2015/dot-pkgs/go-pkgs/pathfmt"
 )
 
 // fakeProbe answers like the remote probe script would, for a fixed HEAD and
@@ -312,5 +316,195 @@ func TestPrintInitNamesTheCache(t *testing.T) {
 	}
 	if !strings.Contains(out, "detached") {
 		t.Fatalf("detached worktree not named: %q", out)
+	}
+}
+
+// TestResolveLocalPathUsesToplevel: --local means the checkout, not the
+// directory you happen to be in, and the notice says so.
+func TestResolveLocalPathUsesToplevel(t *testing.T) {
+	repo := initGitRepo(t)
+	sub := filepath.Join(repo, "sub", "deep")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wd, _ := os.Getwd()
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+	if err := os.Chdir(sub); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default: cwd -> toplevel, with a notice on stderr.
+	args := gitP2PArgs{Local: ""}
+	if err := resolveLocalPath(&args); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := filepath.EvalSymlinks(repo)
+	if !samePath(args.Local, want) {
+		t.Fatalf("local = %q, want the toplevel %q", args.Local, want)
+	}
+	if args.LocalWas == "" || samePath(args.LocalWas, args.Local) {
+		t.Fatalf("LocalWas = %q, must record the directory we came from", args.LocalWas)
+	}
+
+	// Explicit subdirectory: same result.
+	args = gitP2PArgs{Local: sub}
+	if err := resolveLocalPath(&args); err != nil {
+		t.Fatal(err)
+	}
+	if !samePath(args.Local, want) {
+		t.Fatalf("explicit subdir resolved to %q, want %q", args.Local, want)
+	}
+
+	// Outside a checkout: an error, not a silent fallback.
+	args = gitP2PArgs{Local: t.TempDir()}
+	if err := resolveLocalPath(&args); err == nil {
+		t.Fatal("expected an error outside a git checkout")
+	}
+}
+
+// TestResolveRemotePathDefaultsToTheMirroredPath: the remote target is this
+// checkout's own path under the target user's home, so two checkouts differ.
+func TestResolveRemotePathDefaultsToTheMirroredPath(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	inside := filepath.Join(home, "Projects", "demo")
+	if !strings.HasPrefix(pathfmt.TildeHome(inside), "~/") {
+		t.Skip("TildeHome cannot fold this home")
+	}
+
+	cases := []struct {
+		name   string
+		local  string
+		remote string
+		want   string
+	}{
+		{name: "under home folds to ~", local: inside, want: pathfmt.TildeHome(inside)},
+		{name: "home itself", local: home, want: "~"},
+		{name: "outside home stays absolute", local: "/opt/src/demo", want: "/opt/src/demo"},
+		{name: "explicit remote wins", local: inside, remote: "~/ws/x", want: "~/ws/x"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DEVNET_HOME", t.TempDir())
+			parsed := gitP2PArgs{Action: "sync", Local: tc.local, Remote: tc.remote}
+			if err := resolveRemotePath(nil, &parsed); err != nil {
+				t.Fatal(err)
+			}
+			if parsed.Remote != tc.want {
+				t.Fatalf("remote = %q, want %q", parsed.Remote, tc.want)
+			}
+			if tc.remote == "" && !parsed.RemoteDerived {
+				t.Fatal("a derived remote must be marked as derived")
+			}
+		})
+	}
+}
+
+// TestResolveRemotePathKeepsARecordedMapping: an explicit target remembered once
+// keeps winning over the derivation (the mapping is the user's decision).
+func TestResolveRemotePathKeepsARecordedMapping(t *testing.T) {
+	t.Setenv("DEVNET_HOME", t.TempDir())
+	local := filepath.Join(t.TempDir(), "repo")
+
+	first := gitP2PArgs{Action: "sync", Local: local, Remote: "~/ws/custom", User: "modern-go"}
+	if err := resolveRemotePath(nil, &first); err != nil {
+		t.Fatal(err)
+	}
+	second := gitP2PArgs{Action: "sync", Local: local}
+	if err := resolveRemotePath(nil, &second); err != nil {
+		t.Fatal(err)
+	}
+	if second.Remote != "~/ws/custom" {
+		t.Fatalf("remote = %q, want the recorded mapping", second.Remote)
+	}
+	if second.User != "modern-go" {
+		t.Fatalf("user = %q, want the recorded user", second.User)
+	}
+	if second.RemoteDerived {
+		t.Fatal("a recorded mapping is not derived")
+	}
+}
+
+// TestMappingErrorNamesBothSides keeps the conflict message actionable.
+func TestMappingErrorNamesBothSides(t *testing.T) {
+	var buf bytes.Buffer
+	orig := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	printMappingError(&gitp2p.MappingError{
+		Remote: "/work/users/u/Projects/ai-critic",
+		Owner:  &gitp2p.Owner{Source: "/Users/other/ai-critic", Host: "other.local", RecordedAt: "2026-12-15T19:02:11+08:00"},
+		This:   gitp2p.Owner{Source: "/Users/me/ai-critic", Host: "mac.local"},
+	})
+	_ = w.Close()
+	os.Stderr = orig
+	_, _ = io.Copy(&buf, r)
+	out := buf.String()
+	for _, want := range []string{
+		"mapped to another checkout",
+		"/Users/other/ai-critic",
+		"other.local",
+		"/Users/me/ai-critic",
+		"--remote",
+		"gitp2p.json",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("message missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestMappedLine covers the one-line ownership report.
+func TestMappedLine(t *testing.T) {
+	unclaimed := gitp2p.SyncResult{}
+	if got := mappedLine(unclaimed); got != "unclaimed" {
+		t.Fatalf("unclaimed = %q", got)
+	}
+	mine := gitp2p.SyncResult{
+		Remote: gitp2p.Facts{Mapping: &gitp2p.Owner{Source: "/me/repo", Host: "mac"}},
+		Owner:  gitp2p.Owner{Source: "/me/repo", Host: "mac"},
+	}
+	if got := mappedLine(mine); got != "this checkout" {
+		t.Fatalf("mine = %q", got)
+	}
+	theirs := gitp2p.SyncResult{
+		Remote: gitp2p.Facts{Mapping: &gitp2p.Owner{Source: "/them/repo", Host: "other"}},
+		Owner:  gitp2p.Owner{Source: "/me/repo", Host: "mac"},
+	}
+	if got := mappedLine(theirs); !strings.Contains(got, "/them/repo") {
+		t.Fatalf("theirs = %q", got)
+	}
+}
+
+// initGitRepo makes a throwaway repository with one commit.
+func initGitRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q", "."},
+		{"config", "user.email", "t@example.com"},
+		{"config", "user.name", "t"},
+		{"config", "core.hooksPath", filepath.Join(dir, ".git", "hooks-disabled")},
+	} {
+		cmdRunGit(t, dir, args...)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmdRunGit(t, dir, "add", "-A")
+	cmdRunGit(t, dir, "commit", "-q", "-m", "init")
+	return dir
+}
+
+func cmdRunGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	full := append([]string{"-C", dir}, args...)
+	if out, err := exec.Command("git", full...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 }

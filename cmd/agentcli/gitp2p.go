@@ -16,6 +16,7 @@ import (
 
 	"github.com/xhd2015/ai-critic/client"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/gitp2p"
+	"github.com/xhd2015/dot-pkgs/go-pkgs/pathfmt"
 	lessflags "github.com/xhd2015/less-flags"
 )
 
@@ -29,10 +30,12 @@ Actions:
   sync          make the server's checkout match this machine's
 
 Options:
-  --local DIR   local checkout (default: current directory)
-  --remote PATH checkout on the server (absolute, or relative to --user's home);
-                omitted: the recorded mapping for --local, else <--user home>/workspaces/<name>
-  --user NAME   run the server-side probe as that user
+  --local DIR   checkout to sync (default: the git toplevel of the current
+                directory; running from a subdirectory prints a notice)
+  --remote PATH checkout on the server. Default: this checkout's own path with
+                $HOME folded to "~", i.e. mirrored under --user's home — so two
+                checkouts never share a remote directory
+  --user NAME   pod user to run as (default: root, which has no toolchain)
   --exclude PAT skip this path prefix (repeatable); defaults: .build/ artifacts/
                 node_modules/ dist/
   --force-match-local
@@ -80,6 +83,12 @@ type gitP2PArgs struct {
 	DryRun   bool
 	Force    bool
 	MaxMB    int
+	// LocalWas is the directory the user was in, when it differed from the git
+	// toplevel --local resolved to.
+	LocalWas string
+	// RemoteDerived records that --remote came from the local path rather than
+	// the command line.
+	RemoteDerived bool
 }
 
 // parseGitP2PArgs parses the flags and the single positional action. The action
@@ -137,12 +146,8 @@ func runGitP2P(resolve func() (*client.Client, error), args []string) error {
 	if err != nil {
 		return err
 	}
-	if parsed.Local == "" {
-		wd, wdErr := os.Getwd()
-		if wdErr != nil {
-			return wdErr
-		}
-		parsed.Local = wd
+	if err := resolveLocalPath(&parsed); err != nil {
+		return err
 	}
 	cli, err := resolve()
 	if err != nil {
@@ -171,6 +176,10 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		Uploader:    &httpUploader{cli: cli},
 		Initializer: &httpInitializer{cli: cli, user: parsed.User},
 	})
+	if me, isMapping := err.(*gitp2p.MappingError); isMapping {
+		printMappingError(me)
+		return &ExitError{Code: 2}
+	}
 	conflict, isConflict := err.(*gitp2p.ConflictError)
 	if err != nil && !isConflict {
 		return err
@@ -190,6 +199,10 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 			Bytes:            res.Bytes,
 			Paths:            res.Paths,
 			Conflict:         conflictReason(conflict),
+			LocalPath:        parsed.Local,
+			LocalWas:         parsed.LocalWas,
+			RemoteDerived:    parsed.RemoteDerived,
+			Mapping:          res.Remote.Mapping,
 		}, "", "  ")
 		if mErr != nil {
 			return mErr
@@ -201,6 +214,7 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		fmt.Printf("history  %s\n", historyLine(res))
 		fmt.Printf("files    %s\n", filesLine(res, filesEqual))
 		fmt.Printf("ignored  %s\n", ignoredLine(res.Mode, res.EffectiveIgnored, res.LocalIgnored, res.Remote.Ignored))
+		fmt.Printf("mapped   %s\n", mappedLine(res))
 		if isConflict {
 			fmt.Fprintf(os.Stderr, "Error: %s\n", conflict.Reason)
 			for _, detail := range conflict.Detail {
@@ -231,6 +245,10 @@ type statusJSON struct {
 	Remote           gitp2p.Facts      `json:"remote"`
 	IgnoredMode      gitp2p.IgnoreMode `json:"ignored_mode"`
 	EffectiveIgnored []string          `json:"effective_ignored"`
+	LocalPath        string            `json:"local_path"`
+	LocalWas         string            `json:"local_was,omitempty"`
+	RemoteDerived    bool              `json:"remote_derived"`
+	Mapping          *gitp2p.Owner     `json:"mapping,omitempty"`
 	State            gitp2p.State      `json:"state"`
 	Ahead            int               `json:"ahead"`
 	Behind           int               `json:"behind"`
@@ -284,6 +302,8 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		Local:       parsed.Local,
 		Remote:      parsed.Remote,
 		User:        parsed.User,
+		Source:      parsed.Local,
+		Host:        hostname(),
 		Excludes:    parsed.Excludes,
 		DryRun:      parsed.DryRun,
 		Force:       parsed.Force,
@@ -291,9 +311,14 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		Facts:       &httpFacts{cli: cli, user: parsed.User},
 		Fetcher:     &httpFetcher{cli: cli},
 		Uploader:    &httpUploader{cli: cli},
+		Claimer:     &httpClaimer{cli: cli, user: parsed.User},
 		Initializer: &httpInitializer{cli: cli, user: parsed.User},
 	})
 	if err != nil {
+		if me, ok := err.(*gitp2p.MappingError); ok {
+			printMappingError(me)
+			return &ExitError{Code: 2}
+		}
 		if conflict, ok := err.(*gitp2p.ConflictError); ok {
 			// The server keeps its own work; the fix is a human decision, so
 			// report it on stderr and use the documented exit code.
@@ -326,6 +351,10 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 			Paths:            res.Paths,
 			Noop:             res.Noop,
 			DryRun:           parsed.DryRun,
+			LocalPath:        parsed.Local,
+			LocalWas:         parsed.LocalWas,
+			RemoteDerived:    parsed.RemoteDerived,
+			Mapping:          mappingOf(res),
 		}, "", "  ")
 		if mErr != nil {
 			return mErr
@@ -382,6 +411,32 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 	}
 	fmt.Printf("state    synced\n")
 	return nil
+}
+
+// mappedLine describes who owns the remote worktree.
+func mappedLine(res gitp2p.SyncResult) string {
+	owner := res.Remote.Mapping
+	if owner == nil {
+		if res.Owner.Source != "" {
+			return "recorded this checkout (" + res.Owner.Source + ")"
+		}
+		return "unclaimed"
+	}
+	if owner.Matches(res.Owner.Source, res.Owner.Host) {
+		return "this checkout"
+	}
+	return "other checkout: " + owner.String()
+}
+
+// printMappingError renders a claim conflict: who holds the remote worktree, who
+// is asking, and the two ways out.
+func printMappingError(err *gitp2p.MappingError) {
+	fmt.Fprintf(os.Stderr, "Error: remote worktree is mapped to another checkout\n")
+	for _, line := range err.Detail() {
+		fmt.Fprintf(os.Stderr, "  %s\n", line)
+	}
+	fmt.Fprintf(os.Stderr, "hint: sync somewhere else with --remote <path>, or free this one by removing\n")
+	fmt.Fprintf(os.Stderr, "      %s/.git/gitp2p.json in that worktree on the server\n", err.Remote)
 }
 
 // printInit reports what a first sync had to set up.
@@ -490,6 +545,10 @@ type syncJSON struct {
 	Remote           gitp2p.Facts      `json:"remote"`
 	IgnoredMode      gitp2p.IgnoreMode `json:"ignored_mode"`
 	EffectiveIgnored []string          `json:"effective_ignored"`
+	LocalPath        string            `json:"local_path"`
+	LocalWas         string            `json:"local_was,omitempty"`
+	RemoteDerived    bool              `json:"remote_derived"`
+	Mapping          *gitp2p.Owner     `json:"mapping,omitempty"`
 	State            gitp2p.State      `json:"state"`
 	Ahead            int               `json:"ahead"`
 	Behind           int               `json:"behind"`
@@ -658,35 +717,71 @@ func saveMapping(m pathMapping) {
 	}
 }
 
-// resolveRemotePath fills in --remote when it was omitted: a recorded mapping
-// wins, otherwise the path is <user home>/workspaces/<basename> and is recorded.
-func resolveRemotePath(cli *client.Client, parsed *gitP2PArgs) error {
-	if parsed.Remote != "" {
-		return nil
+// resolveLocalPath turns --local into the checkout it means: the git toplevel.
+// One checkout per worktree is what keeps two agents apart, and the toplevel is
+// also the key the path mapping is stored under, so running from a subdirectory
+// has to resolve to the same thing as running from the root.
+func resolveLocalPath(parsed *gitP2PArgs) error {
+	given := parsed.Local
+	if given == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		given = wd
 	}
+	abs, err := filepath.Abs(given)
+	if err != nil {
+		return err
+	}
+	top, err := gitp2p.Toplevel(abs)
+	if err != nil {
+		return fmt.Errorf("gitp2p: --local %s: %w", given, err)
+	}
+	parsed.Local = top
+	parsed.LocalWas = given
+	if !samePath(top, abs) {
+		fmt.Fprintf(os.Stderr, "notice: --local resolved to the git toplevel: %s (cwd was %s)\n", top, abs)
+	}
+	return nil
+}
+
+// samePath compares two paths after resolving symlinks, so /private/var and /var
+// are not reported as different directories.
+func samePath(a, b string) bool {
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return ra == rb
+}
+
+// resolveRemotePath fills in --remote when it was omitted. The remote side is
+// this checkout's own path: "~" stands for the target user's home, so a local
+// $HOME/Projects/x becomes <user home>/Projects/x. Two checkouts therefore get
+// two remote directories instead of sharing one.
+func resolveRemotePath(cli *client.Client, parsed *gitP2PArgs) error {
+	// A recorded mapping wins over the derivation: an explicit --remote or --user
+	// given once keeps being used.
 	if m, ok := lookupMapping(parsed.Local, parsed.User); ok {
-		parsed.Remote = m.Remote
+		if parsed.Remote == "" {
+			parsed.Remote = m.Remote
+		}
 		if parsed.User == "" {
 			parsed.User = m.User
 		}
-		return nil
 	}
-	if parsed.User == "" {
-		return fmt.Errorf("gitp2p: --remote is required (or pass --user once, so a path can be mapped)")
+	if parsed.Remote == "" {
+		parsed.Remote = pathfmt.TildeHome(parsed.Local)
+		parsed.RemoteDerived = true
 	}
-	origin := localOrigin(parsed.Local)
-	var home gitp2p.HomeInfo
-	if err := (&httpInitializer{cli: cli, user: parsed.User}).postJSON(context.Background(),
-		"/api/gitp2p/_cache/home", gitp2p.HomeRequest{User: parsed.User}, &home); err != nil {
-		return err
+	if parsed.Action == "sync" && !parsed.DryRun {
+		saveMapping(pathMapping{
+			Local: parsed.Local, Remote: parsed.Remote, User: parsed.User,
+			Origin: localOrigin(parsed.Local),
+		})
 	}
-	if home.Home == "" {
-		return fmt.Errorf("gitp2p: cannot determine %s's home directory", parsed.User)
-	}
-	parsed.Remote = filepath.Join(home.Home, "workspaces", filepath.Base(filepath.Clean(parsed.Local)))
-	saveMapping(pathMapping{
-		Local: parsed.Local, Remote: parsed.Remote, User: parsed.User, Origin: origin,
-	})
 	return nil
 }
 
@@ -697,6 +792,75 @@ func localOrigin(dir string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// hostname identifies this machine in the worktree's ownership record, so the
+// same path on another machine is recognised as another checkout.
+func hostname() string {
+	h, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	return h
+}
+
+// mappingOf is the owner to report: what the remote had, or what this sync
+// claimed when the remote was free.
+func mappingOf(res gitp2p.SyncResult) *gitp2p.Owner {
+	if res.Remote.Mapping != nil {
+		return res.Remote.Mapping
+	}
+	if res.Owner.Source != "" {
+		return &res.Owner
+	}
+	return nil
+}
+
+// httpClaimer records this checkout as the owner of the worktree. A sync that
+// changes nothing still claims the target, which is how the next agent learns it
+// is taken.
+type httpClaimer struct {
+	cli  *client.Client
+	user string
+}
+
+func (c *httpClaimer) Claim(ctx context.Context, repo string, owner gitp2p.Owner) error {
+	body, err := json.Marshal(struct {
+		gitp2p.Owner
+		User string `json:"user,omitempty"`
+	}{Owner: owner, User: c.user})
+	if err != nil {
+		return err
+	}
+	req, err := c.cli.NewRequest(http.MethodPost, "/api/gitp2p/"+gitp2p.EncodeRepo(repo)+"/claim", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req = req.WithContext(ctx)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.cli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusConflict {
+		// The server answers with the owner details; surface them as a claim
+		// conflict so the verb prints the same hint as the local check.
+		var out struct {
+			Remote string        `json:"remote"`
+			Owner  *gitp2p.Owner `json:"owner"`
+			This   gitp2p.Owner  `json:"this"`
+		}
+		if json.Unmarshal(raw, &out) == nil && out.Owner != nil {
+			return &gitp2p.MappingError{Remote: out.Remote, Owner: out.Owner, This: out.This}
+		}
+		return fmt.Errorf("claim failed (409): %s", strings.TrimSpace(string(raw)))
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("claim failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
 }
 
 // httpInitializer talks to the cache and init endpoints. It is only used when a
