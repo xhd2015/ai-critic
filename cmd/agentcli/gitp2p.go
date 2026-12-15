@@ -1242,7 +1242,7 @@ func (i *httpInitializer) LookupCache(ctx context.Context, req gitp2p.CacheReque
 	return out, err
 }
 
-func (i *httpInitializer) PushCache(ctx context.Context, cache string, bundle []byte) error {
+func (i *httpInitializer) PushCache(ctx context.Context, cache string, bundle []byte, shallow []string) error {
 	var out map[string]string
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
@@ -1250,7 +1250,10 @@ func (i *httpInitializer) PushCache(ctx context.Context, cache string, bundle []
 	if err != nil {
 		return err
 	}
-	if err := json.NewEncoder(metaPart).Encode(map[string]string{"cache": cache}); err != nil {
+	if err := json.NewEncoder(metaPart).Encode(struct {
+		Cache   string   `json:"cache"`
+		Shallow []string `json:"shallow,omitempty"`
+	}{Cache: cache, Shallow: shallow}); err != nil {
 		return err
 	}
 	bundlePart, err := mw.CreateFormFile("bundle", "cache.bundle")
