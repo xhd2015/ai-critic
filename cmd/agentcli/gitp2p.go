@@ -436,8 +436,12 @@ func printMappingError(err *gitp2p.MappingError) {
 	for _, line := range err.Detail() {
 		fmt.Fprintf(os.Stderr, "  %s\n", line)
 	}
-	fmt.Fprintf(os.Stderr, "hint: sync somewhere else with --remote <path>, or free this one by removing\n")
-	fmt.Fprintf(os.Stderr, "      %s/.git/gitp2p.json in that worktree on the server\n", err.Remote)
+	fmt.Fprintf(os.Stderr, "hint: sync somewhere else with --remote <path>, or free this one by deleting its record\n")
+	if err.GitDir != "" {
+		fmt.Fprintf(os.Stderr, "      %s/gitp2p.json on the server\n", err.GitDir)
+	} else {
+		fmt.Fprintf(os.Stderr, "      <the worktree's git dir>/gitp2p.json on the server\n")
+	}
 }
 
 // printInit reports what a first sync had to set up.
@@ -852,9 +856,10 @@ func (c *httpClaimer) Claim(ctx context.Context, repo string, owner gitp2p.Owner
 			Remote string        `json:"remote"`
 			Owner  *gitp2p.Owner `json:"owner"`
 			This   gitp2p.Owner  `json:"this"`
+			GitDir string        `json:"git_dir"`
 		}
 		if json.Unmarshal(raw, &out) == nil && out.Owner != nil {
-			return &gitp2p.MappingError{Remote: out.Remote, Owner: out.Owner, This: out.This}
+			return &gitp2p.MappingError{Remote: out.Remote, Owner: out.Owner, This: out.This, GitDir: out.GitDir}
 		}
 		return fmt.Errorf("claim failed (409): %s", strings.TrimSpace(string(raw)))
 	}
