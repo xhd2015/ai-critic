@@ -725,3 +725,68 @@ func TestRecordedExplicitTargetThatCannotHoldACheckoutIsDerivedAgain(t *testing.
 		t.Fatal("a re-derived target is not the user's explicit choice")
 	}
 }
+
+// TestChildrenSummaryAndExit pins the roll-up a fan-out prints and the exit code
+// it produces: an error outranks a conflict, and a conflict outranks success.
+func TestChildrenSummaryAndExit(t *testing.T) {
+	kids := []childSync{
+		{Rel: "external/a", State: "synced", Code: 0},
+		{Rel: "external/b", State: "in sync", Code: 0},
+		{Rel: "external/c", State: "conflict", Code: 2, Detail: "remote has 1 uncommitted path"},
+	}
+	if got := childrenSummary([]childSync{{State: "in sync"}, {State: "differs"}}); got != "2 checkout(s): 1 in sync, 1 differ, 0 failed" {
+		t.Fatalf("summary = %q", got)
+	}
+	err := childrenExit(kids)
+	ee, ok := IsExitError(err)
+	if !ok || ee.Code != 2 {
+		t.Fatalf("exit = %v %v, want 2", err, ok)
+	}
+	// An error (code 1) outranks a conflict.
+	kids = append(kids, childSync{Rel: "external/d", State: "error", Code: 1})
+	if ee, _ := IsExitError(childrenExit(kids)); ee.Code != 1 {
+		t.Fatalf("exit = %d, want 1", ee.Code)
+	}
+	if childrenExit([]childSync{{State: "synced"}}) != nil {
+		t.Fatal("a clean fan-out must exit 0")
+	}
+}
+
+// TestPrintChildrenReportsEachOne: one line per child, plus a total, and the
+// failure is named on stderr.
+func TestPrintChildrenReportsEachOne(t *testing.T) {
+	kids := []childSync{
+		{Rel: "external/a", State: "synced", Detail: "ff+files (1.2 KiB)"},
+		{Rel: "external/b", State: "in sync", Detail: "already in sync"},
+		{Rel: "external/c", State: "conflict", Detail: "remote worktree belongs to another checkout"},
+	}
+	out := captureStdout(t, func() {
+		printChildren(kids, gitP2PArgs{})
+	})
+	for _, want := range []string{
+		"children 3 checkout(s)",
+		"external/a", "synced", "ff+files (1.2 KiB)",
+		"external/b", "in sync",
+		"external/c", "conflict",
+		"1 synced, 1 already in sync, 1 failed (of 3)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestFanOutFlagsParse: the knobs a fan-out run takes.
+func TestFanOutFlagsParse(t *testing.T) {
+	parsed, err := parseGitP2PArgs([]string{"--no-children", "--parallel", "2", "--verbose", "sync"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !parsed.NoChildren || parsed.Parallel != 2 || !parsed.Verbose || parsed.Action != "sync" {
+		t.Fatalf("parsed = %+v", parsed)
+	}
+	// Defaults: children are synced, four at a time, quiet.
+	if parsed, err := parseGitP2PArgs([]string{"sync"}); err != nil || parsed.NoChildren || parsed.Parallel != 0 {
+		t.Fatalf("defaults = %+v %v", parsed, err)
+	}
+}

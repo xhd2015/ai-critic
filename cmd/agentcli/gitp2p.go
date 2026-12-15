@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xhd2015/ai-critic/client"
@@ -39,6 +41,9 @@ Options:
   --user NAME   pod user to run as (default: root, which has no toolchain)
   --exclude PAT skip this path prefix (repeatable); defaults: .build/ artifacts/
                 node_modules/ dist/
+  --no-children (sync/status) do not touch the nested checkouts this one contains
+  --parallel N  (sync) how many nested checkouts sync at once (default 4)
+  --verbose     expand each nested checkout's full report
   --force-match-local
                 (sync) overwrite the server checkout even when that discards
                 work only it had; the server backs it up first. Also creates a
@@ -93,6 +98,12 @@ type gitP2PArgs struct {
 	// RemoteExplicit records that the target is the user's choice (--remote here
 	// or a recorded one), not a derivation, so it is never second-guessed.
 	RemoteExplicit bool
+	// NoChildren keeps a sync to this checkout alone.
+	NoChildren bool
+	// Parallel is how many nested checkouts sync at once (default 4).
+	Parallel int
+	// Verbose prints every nested checkout's full report instead of one line.
+	Verbose bool
 }
 
 // parseGitP2PArgs parses the flags and the single positional action. The action
@@ -107,6 +118,9 @@ func parseGitP2PArgs(args []string) (gitP2PArgs, error) {
 		Bool("--json", &out.JSON).
 		Bool("--dry-run", &out.DryRun).
 		Bool("--force-match-local", &out.Force).
+		Bool("--no-children", &out.NoChildren).
+		Int("--parallel", &out.Parallel).
+		Bool("--verbose", &out.Verbose).
 		Int("--max-mb", &out.MaxMB).
 		HelpFunc("-h,--help", func() { fmt.Print(gitp2pHelp) }).
 		HelpNoExit().
@@ -221,6 +235,14 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		fmt.Printf("files    %s\n", filesLine(res, filesEqual))
 		fmt.Printf("ignored  %s\n", ignoredLine(res.Mode, res.EffectiveIgnored, res.LocalIgnored, res.Remote.Ignored))
 		fmt.Printf("mapped   %s\n", mappedLine(res))
+		if kids := statusChildren(cli, parsed); len(kids) > 0 {
+			fmt.Printf("children %s\n", childrenSummary(kids))
+			if parsed.Verbose {
+				for _, c := range kids {
+					fmt.Printf("  %-28s %-11s %s\n", c.Rel, c.State, c.Detail)
+				}
+			}
+		}
 		if isConflict {
 			fmt.Fprintf(os.Stderr, "Error: %s\n", conflict.Reason)
 			for _, detail := range conflict.Detail {
@@ -255,6 +277,7 @@ type statusJSON struct {
 	LocalWas         string            `json:"local_was,omitempty"`
 	RemoteDerived    bool              `json:"remote_derived"`
 	Mapping          *gitp2p.Owner     `json:"mapping,omitempty"`
+	Children         []childSync       `json:"children,omitempty"`
 	State            gitp2p.State      `json:"state"`
 	Ahead            int               `json:"ahead"`
 	Behind           int               `json:"behind"`
@@ -299,12 +322,15 @@ func filesLine(res gitp2p.SyncResult, equal bool) string {
 	return fmt.Sprintf("differ: %s", humanBytes(res.Bytes))
 }
 
-func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
+// syncOnce runs one checkout's sync (or dry run) without printing anything, so
+// the caller can decide how to report it -- a child worth a summary line, the
+// parent worth a full block.
+func syncOnce(cli *client.Client, parsed gitP2PArgs) (gitp2p.SyncResult, error) {
 	maxBytes := int64(parsed.MaxMB) << 20
 	if parsed.MaxMB <= 0 {
 		maxBytes = 64 << 20
 	}
-	res, err := gitp2p.Sync(context.Background(), gitp2p.SyncOptions{
+	return gitp2p.Sync(context.Background(), gitp2p.SyncOptions{
 		Local:       parsed.Local,
 		Remote:      parsed.Remote,
 		User:        parsed.User,
@@ -320,6 +346,10 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		Claimer:     &httpClaimer{cli: cli, user: parsed.User},
 		Initializer: &httpInitializer{cli: cli, user: parsed.User},
 	})
+}
+
+func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
+	res, err := syncOnce(cli, parsed)
 	if err != nil {
 		if me, ok := err.(*gitp2p.MappingError); ok {
 			printMappingError(me)
@@ -343,6 +373,8 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		return err
 	}
 
+	children := syncChildren(cli, parsed)
+
 	if parsed.JSON {
 		out, mErr := json.MarshalIndent(syncJSON{
 			Local:            res.Local,
@@ -361,12 +393,13 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 			LocalWas:         parsed.LocalWas,
 			RemoteDerived:    parsed.RemoteDerived,
 			Mapping:          mappingOf(res),
+			Children:         children,
 		}, "", "  ")
 		if mErr != nil {
 			return mErr
 		}
 		fmt.Println(string(out))
-		return nil
+		return childrenExit(children)
 	}
 
 	filesEqual := res.Local.Tree != "" && res.Local.Tree == res.Remote.Tree
@@ -384,14 +417,16 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 	}
 	if res.Noop {
 		fmt.Printf("state    already in sync\n")
-		return nil
+		printChildren(children, parsed)
+		return childrenExit(children)
 	}
 	if parsed.DryRun {
 		if len(res.Discards) > 0 {
 			fmt.Printf("discard  %d server path(s): %s\n", len(res.Discards), summarise(conflictPaths(res.Discards), 5))
 		}
 		fmt.Printf("dry-run  would send %s (%s)\n", res.Action, humanBytes(res.Bytes))
-		return nil
+		printChildren(children, parsed)
+		return childrenExit(children)
 	}
 	warnBranchMismatch(parsed.Local, res.Remote)
 	fmt.Printf("syncing  %s (%s)\n", res.Action, humanBytes(res.Bytes))
@@ -417,7 +452,230 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 			shortSHA(res.Applied.HeadAfter), res.Applied.Paths, res.Applied.Ms)
 	}
 	fmt.Printf("state    synced\n")
+	printChildren(children, parsed)
+	return childrenExit(children)
+}
+
+// statusChildren reports the state of each nested checkout (read-only: the same
+// dry run status itself uses), so a parent that is in sync does not hide a child
+// that is behind.
+func statusChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
+	kids := syncChildren(cli, parsed)
+	for i := range kids {
+		// A dry run has no "synced": say what it would do instead.
+		if kids[i].State == "synced" {
+			kids[i].State = "differs"
+		}
+	}
+	return kids
+}
+
+// childrenSummary is the one-line roll-up of the nested checkouts.
+func childrenSummary(kids []childSync) string {
+	var inSync, differs, failed int
+	for _, k := range kids {
+		switch k.State {
+		case "in sync":
+			inSync++
+		case "differs":
+			differs++
+		default:
+			failed++
+		}
+	}
+	return fmt.Sprintf("%d checkout(s): %d in sync, %d differ, %d failed", len(kids), inSync, differs, failed)
+}
+
+// printChildren reports the nested checkouts: one line each, or the full report
+// with --verbose, plus a total.
+func printChildren(children []childSync, parsed gitP2PArgs) {
+	if len(children) == 0 {
+		return
+	}
+	fmt.Printf("children %d checkout(s) (parallel %d)\n", len(children), effectiveParallel(parsed, len(children)))
+	for _, c := range children {
+		fmt.Printf("  %-28s %-11s %s\n", c.Rel, c.State, c.Detail)
+		if parsed.Verbose && c.Out != "" {
+			for _, line := range strings.Split(strings.TrimRight(c.Out, "\n"), "\n") {
+				fmt.Printf("    %s\n", line)
+			}
+		}
+		if c.State == "conflict" || c.State == "error" {
+			fmt.Fprintf(os.Stderr, "Error: %s: %s\n", c.Rel, c.Detail)
+		}
+	}
+	synced, inSync, failed := 0, 0, 0
+	for _, c := range children {
+		switch c.State {
+		case "synced":
+			synced++
+		case "in sync":
+			inSync++
+		default:
+			failed++
+		}
+	}
+	fmt.Printf("state    %d synced, %d already in sync, %d failed (of %d)\n", synced, inSync, failed, len(children))
+}
+
+func effectiveParallel(parsed gitP2PArgs, n int) int {
+	if parsed.Parallel > 0 {
+		return parsed.Parallel
+	}
+	if n < defaultChildParallel {
+		return n
+	}
+	return defaultChildParallel
+}
+
+// childrenExit aggregates the children's exit codes: an error outranks a
+// conflict, and a conflict outranks success.
+func childrenExit(children []childSync) error {
+	code := 0
+	for _, c := range children {
+		if c.Code == 1 {
+			code = 1
+			break
+		}
+		if c.Code > code {
+			code = c.Code
+		}
+	}
+	if code != 0 {
+		return &ExitError{Code: code}
+	}
 	return nil
+}
+
+// childSync is one nested checkout's outcome.
+type childSync struct {
+	Rel    string `json:"local_rel"`
+	Local  string `json:"local"`
+	Remote string `json:"remote,omitempty"`
+	State  string `json:"state"`            // synced | in sync | conflict | error
+	Detail string `json:"detail,omitempty"` // action and size, or why it failed
+	Code   int    `json:"code"`
+	Out    string `json:"-"` // the full report, for --verbose
+	ErrOut string `json:"-"`
+}
+
+// syncChildren syncs every nested checkout this one contains (up to the scan
+// depth), in parallel. A failure stays with its own checkout: the parent and the
+// other children are unaffected, and the caller sees which one failed.
+func syncChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
+	if parsed.NoChildren {
+		return nil
+	}
+	rels := gitp2p.UntrackedNestedCheckouts(parsed.Local, gitp2p.NestScanDepth)
+	if len(rels) == 0 {
+		return nil
+	}
+	parallel := parsed.Parallel
+	if parallel <= 0 {
+		parallel = defaultChildParallel
+	}
+	if parallel > len(rels) {
+		parallel = len(rels)
+	}
+
+	out := make([]childSync, len(rels))
+	probe := &httpFacts{cli: cli, user: parsed.User}
+	sem := make(chan struct{}, parallel)
+	var wg sync.WaitGroup
+	for i, rel := range rels {
+		rel = strings.TrimSuffix(rel, "/")
+		child := parsed
+		child.NoChildren = true // one scan from the parent covers the whole tree
+		child.DryRun = parsed.DryRun || parsed.Action == "status"
+		child.Local = filepath.Join(parsed.Local, filepath.FromSlash(rel))
+		child.Remote = ""
+		child.RemoteDerived = false
+		child.RemoteExplicit = false
+		if parsed.RemoteExplicit {
+			// An explicit target for the parent keeps the nesting: children land
+			// under it at their own relative place.
+			child.Remote = path.Join(parsed.Remote, rel)
+			child.RemoteExplicit = true
+		} else if err := resolveRemotePathWith(context.Background(), probe, &child); err != nil {
+			out[i] = childSync{Rel: rel, Local: child.Local, State: "error", Detail: err.Error(), Code: 1}
+			continue
+		}
+
+		wg.Add(1)
+		go func(i int, rel string, child gitP2PArgs) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			var outBuf, errBuf bytes.Buffer
+			res, err := syncOnce(cli, child)
+			item := childSync{Rel: rel, Local: child.Local, Remote: child.Remote}
+			switch {
+			case err == nil && res.Noop:
+				item.State, item.Detail = "in sync", "already in sync"
+			case err == nil:
+				item.State = "synced"
+				item.Detail = fmt.Sprintf("%s (%s)", res.Action, humanBytes(res.Bytes))
+				printChildReport(&outBuf, res, child)
+			case isConflictErr(err):
+				item.State, item.Code = "conflict", 2
+				item.Detail, item.ErrOut = firstLineOf(err.Error()), err.Error()
+			case isMappingErr(err):
+				item.State, item.Code = "conflict", 2
+				item.Detail, item.ErrOut = "remote worktree belongs to another checkout", err.Error()
+			default:
+				item.State, item.Code, item.Code = "error", 1, 1
+				item.Detail, item.ErrOut = firstLineOf(err.Error()), err.Error()
+			}
+			item.Out, item.ErrOut = outBuf.String(), strings.TrimSpace(errBuf.String()+"\n"+item.ErrOut)
+			out[i] = item
+		}(i, rel, child)
+	}
+	wg.Wait()
+	return out
+}
+
+const defaultChildParallel = 4
+
+func isConflictErr(err error) bool {
+	_, ok := err.(*gitp2p.ConflictError)
+	return ok
+}
+
+func isMappingErr(err error) bool {
+	_, ok := err.(*gitp2p.MappingError)
+	return ok
+}
+
+func firstLineOf(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	return strings.TrimSpace(s)
+}
+
+// printChildReport renders one child's full report into w (used by --verbose).
+func printChildReport(w io.Writer, res gitp2p.SyncResult, parsed gitP2PArgs) {
+	filesEqual := res.Local.Tree != "" && res.Local.Tree == res.Remote.Tree
+	fmt.Fprintf(w, "local    %s  %s  dirty %d\n", shortSHA(res.Local.Head), localBranch(parsed.Local), res.Local.Dirty)
+	fmt.Fprintf(w, "remote   %s  %s  dirty %d\n", shortHead(res.Remote), res.Remote.Branch, res.Remote.Dirty)
+	fmt.Fprintf(w, "history  %s\n", historyLine(res))
+	fmt.Fprintf(w, "files    %s\n", filesLine(res, filesEqual))
+	if res.Init != nil {
+		printInit(w, res.Init)
+	}
+	fmt.Fprintf(w, "state    %s\n", syncStateWord(res, parsed))
+}
+
+// syncStateWord is the one word a child reports.
+func syncStateWord(res gitp2p.SyncResult, parsed gitP2PArgs) string {
+	if res.Noop {
+		return "already in sync"
+	}
+	if parsed.DryRun {
+		return fmt.Sprintf("would send %s (%s)", res.Action, humanBytes(res.Bytes))
+	}
+	return "synced"
 }
 
 // mappedLine describes who owns the remote worktree.
@@ -560,6 +818,7 @@ type syncJSON struct {
 	LocalWas         string            `json:"local_was,omitempty"`
 	RemoteDerived    bool              `json:"remote_derived"`
 	Mapping          *gitp2p.Owner     `json:"mapping,omitempty"`
+	Children         []childSync       `json:"children,omitempty"`
 	State            gitp2p.State      `json:"state"`
 	Ahead            int               `json:"ahead"`
 	Behind           int               `json:"behind"`
