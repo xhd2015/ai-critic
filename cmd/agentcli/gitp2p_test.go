@@ -107,10 +107,14 @@ func TestShortHead(t *testing.T) {
 }
 
 func TestJSONShape(t *testing.T) {
-	res := gitp2p.Result{
-		Local:  gitp2p.Facts{Path: "/l", Head: "aaa", Branch: "master", Dirty: 2},
-		Remote: gitp2p.Facts{Path: "/r", Head: "bbb", Branch: "master"},
-		State:  gitp2p.StateAhead, Ahead: 3, Fetched: true,
+	res := statusJSON{
+		Local:      gitp2p.Snapshot{Head: "aaa", Dirty: 2},
+		Remote:     gitp2p.Facts{Path: "/r", Head: "bbb", Branch: "master", Dirty: 1},
+		State:      gitp2p.StateAhead,
+		Ahead:      3,
+		FilesEqual: false,
+		Paths:      2,
+		Conflict:   "",
 	}
 	b, err := json.Marshal(res)
 	if err != nil {
@@ -120,7 +124,7 @@ func TestJSONShape(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"local", "remote", "state", "ahead", "behind", "fetched"} {
+	for _, key := range []string{"local", "remote", "state", "ahead", "behind", "files_equal", "paths"} {
 		if _, ok := got[key]; !ok {
 			t.Fatalf("json is missing %q: %s", key, b)
 		}

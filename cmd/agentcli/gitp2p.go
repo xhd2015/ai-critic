@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -158,7 +158,7 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		Remote:   parsed.Remote,
 		Excludes: parsed.Excludes,
 		DryRun:   true,
-		Prober:   &execProber{cli: cli, user: parsed.User},
+		Facts:    &httpFacts{cli: cli, user: parsed.User},
 		Fetcher:  &httpFetcher{cli: cli},
 		Uploader: &httpUploader{cli: cli},
 	})
@@ -170,15 +170,17 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 	filesEqual := res.Local.Tree != "" && res.Local.Tree == res.Remote.Tree
 	if parsed.JSON {
 		out, mErr := json.MarshalIndent(statusJSON{
-			Local:      res.Local,
-			Remote:     res.Remote,
-			State:      res.State,
-			Ahead:      res.Ahead,
-			Behind:     res.Behind,
-			FilesEqual: filesEqual,
-			Bytes:      res.Bytes,
-			Paths:      res.Paths,
-			Conflict:   conflictReason(conflict),
+			Local:            res.Local,
+			Remote:           res.Remote,
+			IgnoredMode:      res.Mode,
+			EffectiveIgnored: res.EffectiveIgnored,
+			State:            res.State,
+			Ahead:            res.Ahead,
+			Behind:           res.Behind,
+			FilesEqual:       filesEqual,
+			Bytes:            res.Bytes,
+			Paths:            res.Paths,
+			Conflict:         conflictReason(conflict),
 		}, "", "  ")
 		if mErr != nil {
 			return mErr
@@ -189,6 +191,7 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		fmt.Printf("remote   %s  %s  dirty %d\n", shortHead(res.Remote), res.Remote.Branch, res.Remote.Dirty)
 		fmt.Printf("history  %s\n", historyLine(res))
 		fmt.Printf("files    %s\n", filesLine(res, filesEqual))
+		fmt.Printf("ignored  %s\n", ignoredLine(res.Mode, res.EffectiveIgnored, res.LocalIgnored, res.Remote.Ignored))
 		if isConflict {
 			fmt.Fprintf(os.Stderr, "Error: %s\n", conflict.Reason)
 			for _, detail := range conflict.Detail {
@@ -214,15 +217,17 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 
 // statusJSON is the machine-readable status report.
 type statusJSON struct {
-	Local      gitp2p.Snapshot `json:"local"`
-	Remote     gitp2p.Facts    `json:"remote"`
-	State      gitp2p.State    `json:"state"`
-	Ahead      int             `json:"ahead"`
-	Behind     int             `json:"behind"`
-	FilesEqual bool            `json:"files_equal"`
-	Bytes      int64           `json:"bytes"`
-	Paths      int             `json:"paths"`
-	Conflict   string          `json:"conflict,omitempty"`
+	Local            gitp2p.Snapshot   `json:"local"`
+	Remote           gitp2p.Facts      `json:"remote"`
+	IgnoredMode      gitp2p.IgnoreMode `json:"ignored_mode"`
+	EffectiveIgnored []string          `json:"effective_ignored"`
+	State            gitp2p.State      `json:"state"`
+	Ahead            int               `json:"ahead"`
+	Behind           int               `json:"behind"`
+	FilesEqual       bool              `json:"files_equal"`
+	Bytes            int64             `json:"bytes"`
+	Paths            int               `json:"paths"`
+	Conflict         string            `json:"conflict,omitempty"`
 }
 
 func conflictReason(c *gitp2p.ConflictError) string {
@@ -272,7 +277,7 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		DryRun:   parsed.DryRun,
 		Force:    parsed.Force,
 		MaxBytes: maxBytes,
-		Prober:   &execProber{cli: cli, user: parsed.User},
+		Facts:    &httpFacts{cli: cli, user: parsed.User},
 		Fetcher:  &httpFetcher{cli: cli},
 		Uploader: &httpUploader{cli: cli},
 	})
@@ -296,16 +301,18 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 
 	if parsed.JSON {
 		out, mErr := json.MarshalIndent(syncJSON{
-			Local:  res.Local,
-			Remote: res.Remote,
-			State:  res.State,
-			Ahead:  res.Ahead,
-			Behind: res.Behind,
-			Action: res.Action,
-			Bytes:  res.Bytes,
-			Paths:  res.Paths,
-			Noop:   res.Noop,
-			DryRun: parsed.DryRun,
+			Local:            res.Local,
+			Remote:           res.Remote,
+			IgnoredMode:      res.Mode,
+			EffectiveIgnored: res.EffectiveIgnored,
+			State:            res.State,
+			Ahead:            res.Ahead,
+			Behind:           res.Behind,
+			Action:           res.Action,
+			Bytes:            res.Bytes,
+			Paths:            res.Paths,
+			Noop:             res.Noop,
+			DryRun:           parsed.DryRun,
 		}, "", "  ")
 		if mErr != nil {
 			return mErr
@@ -319,6 +326,7 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 	fmt.Printf("remote   %s  %s  dirty %d\n", shortHead(res.Remote), res.Remote.Branch, res.Remote.Dirty)
 	fmt.Printf("history  %s\n", historyLine(res))
 	fmt.Printf("files    %s\n", filesLine(res, filesEqual))
+	fmt.Printf("ignored  %s\n", ignoredLine(res.Mode, res.EffectiveIgnored, res.LocalIgnored, res.Remote.Ignored))
 
 	if res.Noop {
 		fmt.Printf("state    already in sync\n")
@@ -355,6 +363,12 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 	return nil
 }
 
+// ignoredLine summarises which ignore rules took part, so a surprising
+// "this file was not transferred" can be answered from the output alone.
+func ignoredLine(mode gitp2p.IgnoreMode, effective, local, remote []string) string {
+	return fmt.Sprintf("%s: %d excluded (local %d, remote %d)", mode, len(effective), len(local), len(remote))
+}
+
 // warnBranchMismatch reports that the server's branch pointer is being moved to
 // a commit that its own upstream may not contain: a later `git pull` there would
 // have to merge.
@@ -383,61 +397,62 @@ func backupRecoveryLines(b *gitp2p.Backup) []string {
 
 // syncJSON is the machine-readable sync report.
 type syncJSON struct {
-	Local  gitp2p.Snapshot `json:"local"`
-	Remote gitp2p.Facts    `json:"remote"`
-	State  gitp2p.State    `json:"state"`
-	Ahead  int             `json:"ahead"`
-	Behind int             `json:"behind"`
-	Action string          `json:"action"`
-	Bytes  int64           `json:"bytes"`
-	Paths  int             `json:"paths"`
-	Noop   bool            `json:"noop"`
-	DryRun bool            `json:"dry_run"`
+	Local            gitp2p.Snapshot   `json:"local"`
+	Remote           gitp2p.Facts      `json:"remote"`
+	IgnoredMode      gitp2p.IgnoreMode `json:"ignored_mode"`
+	EffectiveIgnored []string          `json:"effective_ignored"`
+	State            gitp2p.State      `json:"state"`
+	Ahead            int               `json:"ahead"`
+	Behind           int               `json:"behind"`
+	Action           string            `json:"action"`
+	Bytes            int64             `json:"bytes"`
+	Paths            int               `json:"paths"`
+	Noop             bool              `json:"noop"`
+	DryRun           bool              `json:"dry_run"`
 }
 
-// execRunner runs a shell script on the server through the exec endpoint.
-type execRunner struct {
+// httpFacts asks the server's /facts endpoint for the remote checkout's state.
+// The request carries this machine's ignore set so the server can merge both
+// sides' rules and answer the effective set both of them must use.
+type httpFacts struct {
 	cli  *client.Client
 	user string
 }
 
-func (r *execRunner) Output(ctx context.Context, script string) (string, error) {
-	argv := []string{"sh", "-c", script}
-	if r.user != "" {
-		argv = []string{"/sbin/runuser", "-l", r.user, "-c", script}
+func (p *httpFacts) Facts(ctx context.Context, remotePath string, req gitp2p.FactsRequest) (gitp2p.Facts, error) {
+	var out gitp2p.Facts
+	if req.User == "" {
+		req.User = p.user
 	}
-	var out, errOut strings.Builder
-	code, err := r.cli.Exec(client.ExecRequest{Argv: argv, User: r.user}, func(ev client.ExecEvent) {
-		switch ev.Type {
-		case "stdout":
-			out.WriteString(ev.Data)
-		case "stderr":
-			errOut.WriteString(ev.Data)
+	body, err := json.Marshal(req)
+	if err != nil {
+		return out, err
+	}
+	path := "/api/gitp2p/" + gitp2p.EncodeRepo(remotePath) + "/facts"
+	httpReq, err := p.cli.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	if err != nil {
+		return out, err
+	}
+	httpReq = httpReq.WithContext(ctx)
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := p.cli.Do(httpReq)
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	payload, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		msg := strings.TrimSpace(string(payload))
+		if resp.StatusCode == http.StatusNotFound {
+			msg = "server is older than this client (missing /api/gitp2p/{repo}/facts); upgrade ai-critic on the remote"
 		}
-	})
-	if err != nil {
-		return "", err
+		return out, fmt.Errorf("facts failed (%d): %s", resp.StatusCode, msg)
 	}
-	if code != 0 {
-		return out.String(), fmt.Errorf("remote probe exited %d: %s", code, strings.TrimSpace(errOut.String()))
+	if err := json.Unmarshal(payload, &out); err != nil {
+		return out, fmt.Errorf("facts response: %w", err)
 	}
-	return out.String(), nil
-}
-
-// execProber reports the remote checkout's state, including its working-tree
-// snapshot, in a single exec call.
-type execProber struct {
-	cli  *client.Client
-	user string
-}
-
-func (p *execProber) Probe(ctx context.Context, remotePath string, excludes []string) (gitp2p.Facts, error) {
-	script := gitp2p.RemoteSnapshotScript(remotePath, excludes)
-	out, err := (&execRunner{cli: p.cli, user: p.user}).Output(ctx, script)
-	if err != nil {
-		return gitp2p.Facts{}, err
-	}
-	return gitp2p.ParseRemoteFacts(remotePath, out)
+	return out, nil
 }
 
 // httpFetcher fetches one commit through the server's git endpoint.
@@ -460,42 +475,56 @@ func (f *httpFetcher) Fetch(ctx context.Context, remotePath, sha, dstDir string)
 	return nil
 }
 
-// httpUploader posts a bundle and has the server apply it.
+// httpUploader posts the plan and the bundle as multipart/form-data: the meta
+// part carries the landing instructions and the effective exclusion set, the
+// bundle part carries the objects.
 type httpUploader struct{ cli *client.Client }
 
 func (u *httpUploader) UploadSync(ctx context.Context, req gitp2p.SyncRequest, bundle []byte) (gitp2p.SyncResponse, error) {
 	var out gitp2p.SyncResponse
-	query := url.Values{}
-	query.Set("target", req.Target)
-	query.Set("snapshot", req.Snapshot)
-	if req.Force {
-		query.Set("force", "1")
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	metaPart, err := mw.CreateFormField("meta")
+	if err != nil {
+		return out, err
 	}
-	for _, e := range req.Excludes {
-		query.Add("exclude", e)
+	if err := json.NewEncoder(metaPart).Encode(req); err != nil {
+		return out, err
 	}
-	path := "/api/gitp2p/" + gitp2p.EncodeRepo(req.Repo) + "/sync?" + query.Encode()
-	httpReq, err := u.cli.NewRequest(http.MethodPost, path, bytes.NewReader(bundle))
+	bundlePart, err := mw.CreateFormFile("bundle", "sync.bundle")
+	if err != nil {
+		return out, err
+	}
+	if _, err := bundlePart.Write(bundle); err != nil {
+		return out, err
+	}
+	if err := mw.Close(); err != nil {
+		return out, err
+	}
+
+	path := "/api/gitp2p/" + gitp2p.EncodeRepo(req.Repo) + "/sync"
+	httpReq, err := u.cli.NewRequest(http.MethodPost, path, &body)
 	if err != nil {
 		return out, err
 	}
 	httpReq = httpReq.WithContext(ctx)
-	httpReq.Header.Set("Content-Type", "application/x-git-bundle")
+	httpReq.Header.Set("Content-Type", mw.FormDataContentType())
 
 	resp, err := u.cli.Do(httpReq)
 	if err != nil {
 		return out, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	payload, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		msg := strings.TrimSpace(string(body))
+		msg := strings.TrimSpace(string(payload))
 		if resp.StatusCode == http.StatusConflict {
 			return out, &gitp2p.ConflictError{Reason: msg}
 		}
 		return out, fmt.Errorf("sync failed (%d): %s", resp.StatusCode, msg)
 	}
-	if err := json.Unmarshal(body, &out); err != nil {
+	if err := json.Unmarshal(payload, &out); err != nil {
 		return out, fmt.Errorf("sync response: %w", err)
 	}
 	return out, nil
