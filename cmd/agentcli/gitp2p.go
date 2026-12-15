@@ -169,6 +169,8 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		Local:       parsed.Local,
 		Remote:      parsed.Remote,
 		User:        parsed.User,
+		Source:      parsed.Local,
+		Host:        hostname(),
 		Excludes:    parsed.Excludes,
 		DryRun:      true,
 		Facts:       &httpFacts{cli: cli, user: parsed.User},
