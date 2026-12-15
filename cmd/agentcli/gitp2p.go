@@ -91,6 +91,9 @@ type gitP2PArgs struct {
 	// RemoteDerived records that --remote came from the local path rather than
 	// the command line.
 	RemoteDerived bool
+	// RemoteExplicit records that the target is the user's choice (--remote here
+	// or a recorded one), not a derivation, so it is never second-guessed.
+	RemoteExplicit bool
 }
 
 // parseGitP2PArgs parses the flags and the single positional action. The action
@@ -651,9 +654,13 @@ func mappingFile() string {
 }
 
 type pathMapping struct {
-	Local     string `json:"local"`
-	Remote    string `json:"remote"`
-	User      string `json:"user,omitempty"`
+	Local  string `json:"local"`
+	Remote string `json:"remote"`
+	User   string `json:"user,omitempty"`
+	// Explicit marks a target the user chose with --remote. A derived target is
+	// only a cache of a rule: when the rule changes (or the path stops being
+	// usable) it is derived again instead of pinning a stale directory.
+	Explicit  bool   `json:"explicit,omitempty"`
 	Origin    string `json:"origin,omitempty"`
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
@@ -781,41 +788,64 @@ func resolveRemotePath(cli *client.Client, parsed *gitP2PArgs) error {
 // resolveRemotePathWith derives the target without a client, so the rules stay
 // testable: probe answers whether a path can hold a checkout.
 func resolveRemotePathWith(ctx context.Context, probe gitp2p.FactsProvider, parsed *gitP2PArgs) error {
-	// A recorded mapping wins over the derivation: an explicit --remote or --user
-	// given once keeps being used.
-	if m, ok := lookupMapping(parsed.Local, parsed.User); ok {
-		if parsed.Remote == "" {
-			parsed.Remote = m.Remote
-		}
-		if parsed.User == "" {
-			parsed.User = m.User
+	mapping, hasMapping := lookupMapping(parsed.Local, parsed.User)
+	if hasMapping && parsed.User == "" {
+		parsed.User = mapping.User
+	}
+	usable := func(remote string) bool {
+		return probe == nil || remoteFree(ctx, probe, remote, parsed.User)
+	}
+
+	explicit := parsed.Remote != ""
+	switch {
+	case explicit:
+		// The command line is the contract: use it and remember it.
+	case hasMapping && mapping.Explicit && usable(mapping.Remote):
+		parsed.Remote = mapping.Remote
+		explicit = true
+	case hasMapping && mapping.Explicit:
+		fmt.Fprintf(os.Stderr, "notice: recorded target %s cannot hold a checkout; deriving instead\n", mapping.Remote)
+		deriveRemoteTarget(ctx, probe, parsed)
+	default:
+		// No usable recorded choice. A mapping written by an older version holds a
+		// derived path that the rules may no longer produce; derive again and say
+		// so, rather than failing on a directory that was never the user's choice.
+		deriveRemoteTarget(ctx, probe, parsed)
+		if hasMapping && mapping.Remote != "" && mapping.Remote != parsed.Remote {
+			fmt.Fprintf(os.Stderr, "notice: recorded target %s was derived by an older rule; now using %s\n",
+				mapping.Remote, parsed.Remote)
 		}
 	}
-	if parsed.Remote == "" {
-		parsed.Remote = pathfmt.TildeHome(parsed.Local)
-		parsed.RemoteDerived = true
-		if nested := hasNestedCheckout(parsed.Local); nested {
-			flat := flatRemote(parsed.Local)
-			fmt.Fprintf(os.Stderr, "notice: %s contains other checkouts; using %s\n", parsed.Local, flat)
-			parsed.Remote = flat
-		} else if probe != nil && !remoteFree(ctx, probe, parsed.Remote, parsed.User) {
-			// A mirrored path can be taken by the parent directory of another
-			// worktree (nested checkouts mirror nested). The flat path is the
-			// fallback: same identity in one directory name, never a parent.
-			flat := flatRemote(parsed.Local)
-			if remoteFree(ctx, probe, flat, parsed.User) {
-				fmt.Fprintf(os.Stderr, "notice: %s is not a git checkout; using %s instead\n", parsed.Remote, flat)
-				parsed.Remote = flat
-			}
-		}
-	}
+	parsed.RemoteExplicit = explicit
+
 	if parsed.Action == "sync" && !parsed.DryRun {
 		saveMapping(pathMapping{
 			Local: parsed.Local, Remote: parsed.Remote, User: parsed.User,
-			Origin: localOrigin(parsed.Local),
+			Explicit: explicit, Origin: localOrigin(parsed.Local),
 		})
 	}
 	return nil
+}
+
+// deriveRemoteTarget picks a target from the checkout's own shape: a checkout
+// that holds other checkouts goes flat (it must not own their directory), a
+// plain one mirrors its path, and a mirror that is occupied falls back to flat.
+func deriveRemoteTarget(ctx context.Context, probe gitp2p.FactsProvider, parsed *gitP2PArgs) {
+	parsed.Remote = pathfmt.TildeHome(parsed.Local)
+	parsed.RemoteDerived = true
+	if hasNestedCheckout(parsed.Local) {
+		flat := flatRemote(parsed.Local)
+		fmt.Fprintf(os.Stderr, "notice: %s contains other checkouts; using %s\n", parsed.Local, flat)
+		parsed.Remote = flat
+		return
+	}
+	if probe != nil && !remoteFree(ctx, probe, parsed.Remote, parsed.User) {
+		flat := flatRemote(parsed.Local)
+		if remoteFree(ctx, probe, flat, parsed.User) {
+			fmt.Fprintf(os.Stderr, "notice: %s is not a git checkout; using %s instead\n", parsed.Remote, flat)
+			parsed.Remote = flat
+		}
+	}
 }
 
 // flatPathPart turns a checkout path into one directory name: "/" becomes "+"

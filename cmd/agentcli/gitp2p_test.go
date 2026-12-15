@@ -680,3 +680,132 @@ func writeFile(t *testing.T, dir, name, content string) {
 		t.Fatal(err)
 	}
 }
+
+// TestStaleDerivedMappingIsDerivedAgain: a mapping written by an older rule must
+// not pin a target that is no longer derivable — the loop has to keep working
+// without the user deleting anything.
+func TestStaleDerivedMappingIsDerivedAgain(t *testing.T) {
+	t.Setenv("DEVNET_HOME", t.TempDir())
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	// A workspace checkout: its flat target is the correct one today.
+	ws := filepath.Join(home, "dsh-ws-migrate")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(ws) })
+	cmdRunGit(t, ws, "init", "-q", ".")
+	cmdRunGit(t, ws, "config", "user.email", "t@example.com")
+	cmdRunGit(t, ws, "config", "user.name", "t")
+	cmdRunGit(t, ws, "config", "core.hooksPath", filepath.Join(ws, ".git", "hooks-disabled"))
+	writeFile(t, ws, "a.txt", "a\n")
+	cmdRunGit(t, ws, "add", "-A")
+	cmdRunGit(t, ws, "commit", "-q", "-m", "init")
+	leaf := initGitRepo(t)
+	if err := os.MkdirAll(filepath.Join(ws, "external"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmdRunGit(t, ws, "clone", "-q", leaf, filepath.Join(ws, "external", "dep"))
+
+	// The stale entry: the mirror recorded before the nesting rule existed, with
+	// no explicit flag (that is exactly what the field looks like on disk today).
+	stale := pathfmt.TildeHome(ws)
+	saveMapping(pathMapping{Local: ws, Remote: stale, User: "modern-go"})
+
+	parsed := gitP2PArgs{Action: "sync", Local: ws}
+	if err := resolveRemotePathWith(context.Background(), nil, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	want := flatRemote(ws)
+	if parsed.Remote != want {
+		t.Fatalf("remote = %q, want the re-derived %q", parsed.Remote, want)
+	}
+	if parsed.User != "modern-go" {
+		t.Fatalf("user = %q, want the recorded user to survive", parsed.User)
+	}
+	// The refreshed record no longer carries the stale target.
+	m, ok := lookupMapping(ws, "")
+	if !ok || m.Remote != want {
+		t.Fatalf("mapping = %+v, want it rewritten to %q", m, want)
+	}
+	if m.Explicit {
+		t.Fatal("a derived target is not an explicit choice")
+	}
+}
+
+// TestRecordedExplicitTargetIsKept: a --remote the user typed once still wins,
+// even when the derivation would say something else.
+func TestRecordedExplicitTargetIsKept(t *testing.T) {
+	t.Setenv("DEVNET_HOME", t.TempDir())
+	local := initGitRepo(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	custom := filepath.Join(home, "dsh-custom-target")
+	first := gitP2PArgs{Action: "sync", Local: local, Remote: custom}
+	if err := resolveRemotePathWith(context.Background(), nil, &first); err != nil {
+		t.Fatal(err)
+	}
+	if !first.RemoteExplicit {
+		t.Fatal("--remote on the command line is explicit")
+	}
+	m, ok := lookupMapping(local, "")
+	if !ok || !m.Explicit || m.Remote != custom {
+		t.Fatalf("mapping = %+v, want an explicit record of %q", m, custom)
+	}
+
+	second := gitP2PArgs{Action: "sync", Local: local}
+	if err := resolveRemotePathWith(context.Background(), nil, &second); err != nil {
+		t.Fatal(err)
+	}
+	if second.Remote != custom {
+		t.Fatalf("remote = %q, want the recorded explicit target %q", second.Remote, custom)
+	}
+	if !second.RemoteExplicit {
+		t.Fatal("a recorded explicit target stays explicit")
+	}
+}
+
+// TestRecordedExplicitTargetThatCannotHoldACheckoutIsDerivedAgain: the record is a
+// memory, not a contract — if that directory is occupied, derive as usual.
+func TestRecordedExplicitTargetThatCannotHoldACheckoutIsDerivedAgain(t *testing.T) {
+	t.Setenv("DEVNET_HOME", t.TempDir())
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home directory")
+	}
+	local := filepath.Join(home, "dsh-leaf-explicit")
+	if err := os.MkdirAll(local, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(local) })
+	cmdRunGit(t, local, "init", "-q", ".")
+	cmdRunGit(t, local, "config", "user.email", "t@example.com")
+	cmdRunGit(t, local, "config", "user.name", "t")
+	cmdRunGit(t, local, "config", "core.hooksPath", filepath.Join(local, ".git", "hooks-disabled"))
+	writeFile(t, local, "a.txt", "a\n")
+	cmdRunGit(t, local, "add", "-A")
+	cmdRunGit(t, local, "commit", "-q", "-m", "init")
+
+	occupied := "~/dsh-occupied-target"
+	saveMapping(pathMapping{Local: local, Remote: occupied, User: "modern-go", Explicit: true})
+	probe := &recordingFacts{answer: func(remote string) gitp2p.Facts {
+		if remote == occupied {
+			return gitp2p.Facts{State: gitp2p.StatePathNotEmpty}
+		}
+		return gitp2p.Facts{State: gitp2p.StatePathMissing}
+	}}
+	parsed := gitP2PArgs{Action: "sync", Local: local}
+	if err := resolveRemotePathWith(context.Background(), probe, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if want := pathfmt.TildeHome(local); parsed.Remote != want {
+		t.Fatalf("remote = %q, want the derived %q", parsed.Remote, want)
+	}
+	if parsed.RemoteExplicit {
+		t.Fatal("a re-derived target is not the user's explicit choice")
+	}
+}
