@@ -236,6 +236,7 @@ func parseCPUInfo(data string) (model, vendor string, sockets, cores, threads in
 	type physicalCore struct{ socket, core string }
 	seenCore := map[physicalCore]bool{}
 	seenSocket := map[string]bool{}
+	coresPerSocket := 0
 	for _, block := range strings.Split(strings.TrimSpace(data), "\n\n") {
 		if strings.TrimSpace(block) == "" {
 			continue
@@ -262,6 +263,9 @@ func parseCPUInfo(data string) (model, vendor string, sockets, cores, threads in
 		if strings.Contains(fields["flags"], "hypervisor") {
 			hypervisor = true
 		}
+		if declared, err := strconv.Atoi(fields["cpu cores"]); err == nil && declared > coresPerSocket {
+			coresPerSocket = declared
+		}
 		socket := fields["physical id"]
 		core := fields["core id"]
 		if socket == "" && core == "" {
@@ -272,8 +276,14 @@ func parseCPUInfo(data string) (model, vendor string, sockets, cores, threads in
 		seenCore[physicalCore{socket: socket, core: core}] = true
 	}
 	sockets = len(seenSocket)
-	cores = len(seenCore)
-	if cores == 0 {
+	// The kernel states cores per socket, which stays right when the topology
+	// hides thread siblings (containers often do).
+	if coresPerSocket > 0 && sockets > 0 {
+		cores = coresPerSocket * sockets
+	} else {
+		cores = len(seenCore)
+	}
+	if cores == 0 || cores > threads {
 		cores = threads
 	}
 	if sockets == 0 {
@@ -414,18 +424,18 @@ func collectMemoryStatic() MemoryInfo {
 func collectDisk() []DiskInfo {
 	mounts := parseMounts(readFileString("/proc/mounts"))
 	var out []DiskInfo
-	seen := map[string]bool{}
 	for _, want := range []string{"/", "/work", "/tmp", "/root"} {
-		pair, ok := mounts[want]
-		if !ok || seen[want] {
+		if !pathExists(want) {
 			continue
 		}
-		src, fs := pair[0], pair[1]
+		src, fs, ok := mountFor(want, mounts)
+		if !ok {
+			continue
+		}
 		var stat syscall.Statfs_t
 		if err := syscall.Statfs(want, &stat); err != nil {
 			continue
 		}
-		seen[want] = true
 		size := int64(stat.Blocks) * int64(stat.Bsize)
 		free := int64(stat.Bavail) * int64(stat.Bsize)
 		info := DiskInfo{Mount: want, FS: fs, SizeBytes: size, UsedBytes: size - free}
@@ -443,6 +453,25 @@ func collectDisk() []DiskInfo {
 		out = append(out, info)
 	}
 	return out
+}
+
+// mountFor finds the mount a path lives on: the longest mount point that is a
+// prefix of it. A container often has a single overlay root, so /work is not its
+// own mount and only this lookup knows that.
+func mountFor(path string, mounts map[string][2]string) (source, fs string, ok bool) {
+	best := ""
+	for point := range mounts {
+		if point == path || strings.HasPrefix(path, strings.TrimSuffix(point, "/")+"/") {
+			if len(point) > len(best) {
+				best = point
+			}
+		}
+	}
+	if best == "" {
+		return "", "", false
+	}
+	pair := mounts[best]
+	return pair[0], pair[1], true
 }
 
 // parseMounts maps mount point to (source, fstype).

@@ -192,7 +192,8 @@ func probeGoEnv(ctx context.Context, u User, env []string, path string, keys []s
 		if !ok {
 			continue
 		}
-		values[key] = value
+		// `go env` quotes values that contain spaces or special characters.
+		values[key] = strings.Trim(value, `"'`)
 	}
 	goroot, gopath = values["GOROOT"], values["GOPATH"]
 	for _, key := range keys {

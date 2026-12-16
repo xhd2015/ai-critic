@@ -238,7 +238,11 @@ func readCgroupCounters() cgroupCounters {
 			}
 		}
 		for _, line := range strings.Split(readFileString(filepath.Join(root, "io.stat")), "\n") {
-			for _, pair := range strings.Fields(line)[1:] {
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue // blank line, or a device with no counters yet
+			}
+			for _, pair := range fields[1:] {
 				key, value, ok := strings.Cut(pair, "=")
 				if !ok {
 					continue

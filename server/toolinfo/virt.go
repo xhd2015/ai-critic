@@ -1,6 +1,7 @@
 package toolinfo
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,6 +75,18 @@ func collectVirt(notes []string) (OSInfoVirt, []string) {
 	if virt.Container == "none" && mountHasOverlay("/proc/self/mountinfo") {
 		virt.Container = "unknown"
 		virt.Evidence = append(virt.Evidence, "rootfs=overlay")
+	}
+	// A memory limit below the machine's own total is a container limit: on a
+	// pod this is often the only marker left (cgroup v2 shows "0::/").
+	if limit := parseCgroupInt("/sys/fs/cgroup/memory.max"); limit > 0 {
+		total := parseMemInfo(readFileString("/proc/meminfo"))["MemTotal"]
+		if total > 0 && limit < total {
+			virt.Evidence = append(virt.Evidence,
+				fmt.Sprintf("cgroup.memory.max %s < MemTotal %s", humanBytes(limit), humanBytes(total)))
+			if virt.Container == "none" {
+				virt.Container = "unknown"
+			}
+		}
 	}
 	if pathExists("/var/run/secrets/kubernetes.io/serviceaccount") || strings.Contains(cgroupData, "kubepods") {
 		virt.Orchestrator = "kubernetes"

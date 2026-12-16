@@ -156,20 +156,20 @@ func OSInfoStream(pw *progress.Writer, opts OSInfoOptions) error {
 
 	doc.Disk = collectDisk()
 	for i, d := range doc.Disk {
-		label := ""
 		if i == 0 {
-			label = "disk"
+			_ = emit(pw, "disk", "%s", diskLine(d))
+			continue
 		}
-		_ = emit(pw, label, "%-10s %s (%d%% used) %s%s", d.Mount, humanBytes(d.SizeBytes), d.UsedPct, d.FS, deviceSuffix(d))
+		_ = emitIndent(pw, "%s", diskLine(d))
 	}
 
 	doc.Network, doc.Routing = collectNetwork()
 	for i, n := range doc.Network {
-		label := ""
 		if i == 0 {
-			label = "network"
+			_ = emit(pw, "network", "%s", netLine(n))
+			continue
 		}
-		_ = emit(pw, label, "%-8s %s  mtu %d  %s", n.Name, firstNonEmpty(n.MAC, "-"), n.MTU, strings.Join(n.Addrs, " · "))
+		_ = emitIndent(pw, "%s", netLine(n))
 	}
 	if doc.Routing.Gateway != "" || len(doc.Routing.DNS) > 0 {
 		_ = emitIndent(pw, "gateway %s   dns %s",
@@ -407,6 +407,17 @@ func modulesSuffix(m MemoryInfo) string {
 		parts = append(parts, fmt.Sprintf("%s %s @%dMHz", mod.Manufacturer, mod.PartNumber, mod.SpeedMHz))
 	}
 	return "   modules: " + strings.Join(parts, " · ")
+}
+
+// diskLine renders one mount: where it is, how full, and what backs it.
+func diskLine(d DiskInfo) string {
+	return fmt.Sprintf("%-10s %s (%d%% used) %s%s", d.Mount, humanBytes(d.SizeBytes), d.UsedPct, d.FS, deviceSuffix(d))
+}
+
+// netLine renders one interface.
+func netLine(n NetInfo) string {
+	return fmt.Sprintf("%-8s %s  mtu %d  %s", n.Name, firstNonEmpty(n.MAC, "-"), n.MTU,
+		firstNonEmpty(strings.Join(n.Addrs, " · "), "-"))
 }
 
 func deviceSuffix(d DiskInfo) string {

@@ -94,8 +94,9 @@ func resolveUsers(all bool, names []string) ([]User, error) {
 	var out []User
 	for _, u := range users {
 		// System accounts (daemons, nobody) carry no toolchain and their shells
-		// are nologin; they would only add noise.
-		if u.UID < 1000 || isNoLogin(u.Shell) {
+		// are nologin; they would only add noise. Root is a real user here: on a
+		// pod its home often holds a toolchain.
+		if (u.UID != 0 && u.UID < 1000) || isNoLogin(u.Shell) {
 			continue
 		}
 		if fi, err := os.Stat(u.Home); err != nil || !fi.IsDir() {
