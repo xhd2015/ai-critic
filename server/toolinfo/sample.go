@@ -549,6 +549,13 @@ func memUsageDetails(mem MemoryInfo, cg CgroupInfo) []string {
 		c := usage.Cgroup
 		line := fmt.Sprintf("cgroup %s / %s (%.1f%%)",
 			humanBytes(c.CurrentBytes), cgroupLimitText(c.MaxBytes), c.UsedPct)
+		// Page cache counts toward a container's usage but is reclaimable: on the
+		// pod, 13 GiB of 16 GiB is page cache left by gitp2p worktrees. Naming the
+		// split keeps "80% used" from reading like memory pressure.
+		if c.AnonBytes > 0 || c.FileBytes > 0 {
+			line += fmt.Sprintf(" · anon %s · file %s (reclaimable)",
+				humanBytes(c.AnonBytes), humanBytes(c.FileBytes))
+		}
 		if usage.Reclaim.PgscanPerS > 0 {
 			line += fmt.Sprintf(" · reclaim %.0f pg/s", usage.Reclaim.PgscanPerS)
 		}

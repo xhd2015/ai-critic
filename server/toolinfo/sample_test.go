@@ -198,6 +198,7 @@ func TestMemUsageLineAndDetails(t *testing.T) {
 		Breakdown: map[string]int64{"cached": 1024, "buffers": 0, "slab": 0},
 		Usage: &MemoryUsage{Cgroup: &CgroupMemoryUsage{
 			CurrentBytes: 16 * 1024 * 1024 * 1024, MaxBytes: 48 * 1024 * 1024 * 1024, UsedPct: 33.3,
+			AnonBytes: 512 * 1024 * 1024, FileBytes: 15 * 1024 * 1024 * 1024,
 		}, Reclaim: ReclaimInfo{PgscanPerS: 12}},
 	}
 	line := memUsageLine(mem)
@@ -209,7 +210,8 @@ func TestMemUsageLineAndDetails(t *testing.T) {
 	for _, d := range details {
 		joined += d + "\n"
 	}
-	for _, want := range []string{"cgroup 16.0 GiB / 48.0 GiB", "reclaim 12 pg/s"} {
+	// The page-cache split is what stops "used" from reading like pressure.
+	for _, want := range []string{"cgroup 16.0 GiB / 48.0 GiB", "anon 512.0 MiB", "file 15.0 GiB (reclaimable)", "reclaim 12 pg/s"} {
 		if !contains(joined, want) {
 			t.Fatalf("details missing %q:\n%s", want, joined)
 		}
