@@ -3,6 +3,7 @@ package agentcli
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -340,6 +341,7 @@ func syncOnce(cli *client.Client, parsed gitP2PArgs) (gitp2p.SyncResult, error) 
 		DryRun:      parsed.DryRun,
 		Force:       parsed.Force,
 		MaxBytes:    maxBytes,
+		ScratchDir:  scratchCacheDir(parsed.Local, parsed.Remote),
 		Facts:       &httpFacts{cli: cli, user: parsed.User},
 		Fetcher:     &httpFetcher{cli: cli},
 		Uploader:    &httpUploader{cli: cli},
@@ -909,6 +911,22 @@ func mappingFile() string {
 		home = filepath.Join(userHome, ".devnet")
 	}
 	return filepath.Join(home, "path-mapping.json")
+}
+
+// scratchCacheDir is where the local/remote pair keeps the repository that
+// receives objects this machine does not have. Keeping it between runs means a
+// repeated sync only transfers what is new instead of the whole history.
+func scratchCacheDir(local, remote string) string {
+	home := os.Getenv("DEVNET_HOME")
+	if home == "" {
+		userHome, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		home = filepath.Join(userHome, ".devnet")
+	}
+	sum := sha1.Sum([]byte(local + "\x00" + remote))
+	return filepath.Join(home, "gitp2p-scratch", fmt.Sprintf("%x", sum[:8]))
 }
 
 type pathMapping struct {
