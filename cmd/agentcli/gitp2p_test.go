@@ -850,6 +850,8 @@ func TestSkippedLineNamesExecutables(t *testing.T) {
 		t.Fatalf("no skipped executables must print nothing: %q", got)
 	}
 	res.Local.SkippedExecutables = []string{"db-time-roundtrip", "debug.bin"}
+	// the same executable seen from both sides is one file, not two
+	res.Remote.SkippedExecutables = []string{"db-time-roundtrip"}
 	got := skippedLine(res)
 	for _, want := range []string{"skipped  2 executable file(s)", "db-time-roundtrip", "debug.bin"} {
 		if !strings.Contains(got, want) {

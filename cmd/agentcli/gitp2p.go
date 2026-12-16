@@ -695,7 +695,17 @@ func syncStateWord(res gitp2p.SyncResult, parsed gitP2PArgs) string {
 // built on each machine, so nothing about them travels — saying so keeps the
 // missing `dirty` count from looking like a bug.
 func skippedLine(res gitp2p.SyncResult) string {
-	skipped := append(append([]string{}, res.Local.SkippedExecutables...), res.Remote.SkippedExecutables...)
+	seen := map[string]struct{}{}
+	var skipped []string
+	for _, list := range [][]string{res.Local.SkippedExecutables, res.Remote.SkippedExecutables} {
+		for _, p := range list {
+			if _, dup := seen[p]; dup {
+				continue
+			}
+			seen[p] = struct{}{}
+			skipped = append(skipped, p)
+		}
+	}
 	if len(skipped) == 0 {
 		return ""
 	}
