@@ -41,6 +41,7 @@ Options:
                 mirror nested (a parent worktree holds its children)
   --user NAME   pod user to run as (default: root, which has no toolchain)
   --exclude PAT skip this path prefix (repeatable); defaults: .build/ artifacts/
+  --timings     print how long each stage of the run took
                 node_modules/ dist/
   --no-children (sync/status) do not touch the nested checkouts this one contains
   --parallel N  (sync) how many nested checkouts sync at once (default 4)
@@ -105,6 +106,8 @@ type gitP2PArgs struct {
 	Parallel int
 	// Verbose prints every nested checkout's full report instead of one line.
 	Verbose bool
+	// Timings prints how long each stage of the run took.
+	Timings bool
 }
 
 // parseGitP2PArgs parses the flags and the single positional action. The action
@@ -122,6 +125,7 @@ func parseGitP2PArgs(args []string) (gitP2PArgs, error) {
 		Bool("--no-children", &out.NoChildren).
 		Int("--parallel", &out.Parallel).
 		Bool("--verbose", &out.Verbose).
+		Bool("--timings", &out.Timings).
 		Int("--max-mb", &out.MaxMB).
 		HelpFunc("-h,--help", func() { fmt.Print(gitp2pHelp) }).
 		HelpNoExit().
@@ -220,6 +224,7 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 			Bytes:            res.Bytes,
 			Paths:            res.Paths,
 			Conflict:         conflictReason(conflict),
+			Timings:          timingsOrNil(res, parsed),
 			LocalPath:        parsed.Local,
 			LocalWas:         parsed.LocalWas,
 			RemoteDerived:    parsed.RemoteDerived,
@@ -239,6 +244,7 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 			fmt.Println(line)
 		}
 		fmt.Printf("mapped   %s\n", mappedLine(res))
+		printTimings(res, parsed)
 		if kids := statusChildren(cli, parsed); len(kids) > 0 {
 			fmt.Printf("children %s\n", childrenSummary(kids))
 			if parsed.Verbose {
@@ -289,6 +295,7 @@ type statusJSON struct {
 	Bytes            int64             `json:"bytes"`
 	Paths            int               `json:"paths"`
 	Conflict         string            `json:"conflict,omitempty"`
+	Timings          []gitp2p.Timing   `json:"timings,omitempty"`
 }
 
 func conflictReason(c *gitp2p.ConflictError) string {
@@ -435,6 +442,7 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 			Paths:            res.Paths,
 			Noop:             res.Noop,
 			DryRun:           parsed.DryRun,
+			Timings:          timingsOrNil(res, parsed),
 			LocalPath:        parsed.Local,
 			LocalWas:         parsed.LocalWas,
 			RemoteDerived:    parsed.RemoteDerived,
@@ -452,6 +460,7 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 	// everything that was known while the sync ran; what is left is the verdict.
 	if res.Noop {
 		fmt.Printf("state    already in sync\n")
+		printTimings(res, parsed)
 		printChildren(children, parsed)
 		return childrenExit(children)
 	}
@@ -460,10 +469,12 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 			fmt.Printf("discard  %d server path(s): %s\n", len(res.Discards), summarise(conflictPaths(res.Discards), 5))
 		}
 		fmt.Printf("dry-run  would send %s (%s)\n", res.Action, humanBytes(res.Bytes))
+		printTimings(res, parsed)
 		printChildren(children, parsed)
 		return childrenExit(children)
 	}
 	fmt.Printf("state    synced\n")
+	printTimings(res, parsed)
 	printChildren(children, parsed)
 	return childrenExit(children)
 }
@@ -506,6 +517,10 @@ func printChildren(children []childSync, parsed gitP2PArgs) {
 	}
 	fmt.Printf("children %d checkout(s) (parallel %d)\n", len(children), effectiveParallel(parsed, len(children)))
 	for _, c := range children {
+		if parsed.Timings && c.Ms > 0 {
+			fmt.Printf("  %-28s %-11s %s  (%s)\n", c.Rel, c.State, c.Detail, timingSpan(c.Ms))
+			continue
+		}
 		fmt.Printf("  %-28s %-11s %s\n", c.Rel, c.State, c.Detail)
 		if parsed.Verbose && c.Out != "" {
 			for _, line := range strings.Split(strings.TrimRight(c.Out, "\n"), "\n") {
@@ -567,6 +582,7 @@ type childSync struct {
 	State  string `json:"state"`            // synced | in sync | conflict | error
 	Detail string `json:"detail,omitempty"` // action and size, or why it failed
 	Code   int    `json:"code"`
+	Ms     int64  `json:"ms,omitempty"`
 	Out    string `json:"-"` // the full report, for --verbose
 	ErrOut string `json:"-"`
 }
@@ -639,6 +655,9 @@ func syncChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
 				item.State, item.Code, item.Code = "error", 1, 1
 				item.Detail, item.ErrOut = firstLineOf(err.Error()), err.Error()
 			}
+			if len(res.Timings) > 0 {
+				item.Ms = res.Timings[len(res.Timings)-1].Ms
+			}
 			item.Out, item.ErrOut = outBuf.String(), strings.TrimSpace(errBuf.String()+"\n"+item.ErrOut)
 			out[i] = item
 		}(i, rel, child)
@@ -710,6 +729,46 @@ func skippedLine(res gitp2p.SyncResult) string {
 		return ""
 	}
 	return fmt.Sprintf("skipped  %d executable file(s): %s", len(skipped), summarise(skipped, 5))
+}
+
+// timingsLine renders the stage timings of a run on one line.
+func timingsLine(res gitp2p.SyncResult) string {
+	if len(res.Timings) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(res.Timings))
+	for _, t := range res.Timings {
+		parts = append(parts, fmt.Sprintf("%s %s", t.Stage, timingSpan(t.Ms)))
+	}
+	return "timings  " + strings.Join(parts, "  ")
+}
+
+// timingSpan prints a duration the way a person reads it: seconds with one
+// decimal from a second up, milliseconds below.
+func timingSpan(ms int64) string {
+	if ms >= 1000 {
+		return fmt.Sprintf("%.1fs", float64(ms)/1000)
+	}
+	return fmt.Sprintf("%dms", ms)
+}
+
+// timingsOrNil is the stage breakdown for the JSON output: only there when
+// --timings asked for it, so --json stays byte-identical without the flag.
+func timingsOrNil(res gitp2p.SyncResult, parsed gitP2PArgs) []gitp2p.Timing {
+	if !parsed.Timings {
+		return nil
+	}
+	return res.Timings
+}
+
+// printTimings prints the stage breakdown when --timings asked for it.
+func printTimings(res gitp2p.SyncResult, parsed gitP2PArgs) {
+	if !parsed.Timings {
+		return
+	}
+	if line := timingsLine(res); line != "" {
+		fmt.Println(line)
+	}
 }
 
 func mappedLine(res gitp2p.SyncResult) string {
@@ -870,6 +929,7 @@ type syncJSON struct {
 	Paths            int               `json:"paths"`
 	Noop             bool              `json:"noop"`
 	DryRun           bool              `json:"dry_run"`
+	Timings          []gitp2p.Timing   `json:"timings,omitempty"`
 }
 
 // httpFacts asks the server's /facts endpoint for the remote checkout's state.

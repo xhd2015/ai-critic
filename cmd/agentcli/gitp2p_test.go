@@ -859,3 +859,42 @@ func TestSkippedLineNamesExecutables(t *testing.T) {
 		}
 	}
 }
+
+// TestTimingsLineRendersEachStage: --timings prints one line naming every stage,
+// with seconds from a second up and milliseconds below.
+func TestTimingsLineRendersEachStage(t *testing.T) {
+	res := gitp2p.SyncResult{Timings: []gitp2p.Timing{
+		{Stage: "remote-facts", Ms: 1900},
+		{Stage: "local-facts", Ms: 2000},
+		{Stage: "bundle", Ms: 90},
+		{Stage: "apply", Ms: 5500},
+		{Stage: "total", Ms: 14700},
+	}}
+	got := timingsLine(res)
+	if !strings.HasPrefix(got, "timings  ") {
+		t.Fatalf("line = %q", got)
+	}
+	for _, want := range []string{"remote-facts 1.9s", "local-facts 2.0s", "bundle 90ms", "apply 5.5s", "total 14.7s"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("line %q does not contain %q", got, want)
+		}
+	}
+	if got := timingsLine(gitp2p.SyncResult{}); got != "" {
+		t.Fatalf("no timings must print nothing: %q", got)
+	}
+	// --json only carries them when asked for, so --json stays unchanged otherwise.
+	if timingsOrNil(res, gitP2PArgs{}) != nil {
+		t.Fatal("timings must be absent from --json without the flag")
+	}
+	if got := timingsOrNil(res, gitP2PArgs{Timings: true}); len(got) != len(res.Timings) {
+		t.Fatalf("timings = %v", got)
+	}
+	// The flag parses on either side of the action.
+	parsed, err := parseGitP2PArgs([]string{"sync", "--timings"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !parsed.Timings {
+		t.Fatal("--timings was not parsed")
+	}
+}
