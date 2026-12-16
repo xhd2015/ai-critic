@@ -94,6 +94,7 @@ import (
 	"github.com/xhd2015/ai-critic/server/terminal"
 	"github.com/xhd2015/ai-critic/server/textconvert"
 	"github.com/xhd2015/ai-critic/server/tmpcred"
+	servertoolinfo "github.com/xhd2015/ai-critic/server/toolinfo"
 	"github.com/xhd2015/ai-critic/server/tools"
 	"github.com/xhd2015/ai-critic/server/usage"
 	"github.com/xhd2015/ai-critic/server/wrkprojects"
@@ -681,6 +682,9 @@ func RegisterAPI(mux *http.ServeMux) error {
 
 	// Machine analyse-files API (full HOME scan for remote-agent CLI)
 	servermachineanalyse.RegisterAPI(mux)
+
+	// Tool inventory + machine image API (remote-agent tools collect / os-info)
+	servertoolinfo.RegisterAPI(mux)
 
 	// QEMU guest + guest-cloudflared API (remote-agent qemu / qemu.json)
 	serverqemu.RegisterAPI(mux)

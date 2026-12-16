@@ -184,6 +184,8 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 		return runProject(resolve, rest)
 	case "machine":
 		return runMachine(resolve, rest)
+	case "tools":
+		return runTools(resolve, rest)
 	case "qemu":
 		return runQemu(resolve, rest)
 	case "cloudflared":
