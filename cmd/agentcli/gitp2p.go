@@ -323,10 +323,17 @@ func filesLine(res gitp2p.SyncResult, equal bool) string {
 	return fmt.Sprintf("differ: %s", humanBytes(res.Bytes))
 }
 
-// syncOnce runs one checkout's sync (or dry run) without printing anything, so
-// the caller can decide how to report it -- a child worth a summary line, the
-// parent worth a full block.
-func syncOnce(cli *client.Client, parsed gitP2PArgs) (gitp2p.SyncResult, error) {
+// syncOnceOptions tunes one sync: quiet suppresses the progressive lines (a
+// child checkout reports a single summary line instead), stage receives the
+// sync's milestones so the caller can print as they happen.
+type syncOnceOptions struct {
+	quiet bool
+	stage func(stage string, res gitp2p.SyncResult)
+}
+
+// syncOnce runs one checkout's sync (or dry run), so the caller can decide how
+// to report it -- a child worth a summary line, the parent worth a full block.
+func syncOnce(cli *client.Client, parsed gitP2PArgs, o syncOnceOptions) (gitp2p.SyncResult, error) {
 	maxBytes := int64(parsed.MaxMB) << 20
 	if parsed.MaxMB <= 0 {
 		maxBytes = 64 << 20
@@ -342,16 +349,47 @@ func syncOnce(cli *client.Client, parsed gitP2PArgs) (gitp2p.SyncResult, error) 
 		Force:       parsed.Force,
 		MaxBytes:    maxBytes,
 		ScratchDir:  scratchCacheDir(parsed.Local, parsed.Remote),
+		OnStage:     o.stage,
 		Facts:       &httpFacts{cli: cli, user: parsed.User},
 		Fetcher:     &httpFetcher{cli: cli},
-		Uploader:    &httpUploader{cli: cli},
+		Uploader:    &httpUploader{cli: cli, quiet: o.quiet},
 		Claimer:     &httpClaimer{cli: cli, user: parsed.User},
-		Initializer: &httpInitializer{cli: cli, user: parsed.User},
+		Initializer: &httpInitializer{cli: cli, user: parsed.User, quiet: o.quiet},
 	})
 }
 
+// syncStagePrinter prints what is known about the two checkouts while the sync
+// is still running, in the lines the command has always used.
+type syncStagePrinter struct {
+	parsed gitP2PArgs
+	quiet  bool
+}
+
+func (p *syncStagePrinter) onStage(stage string, res gitp2p.SyncResult) {
+	if p.quiet {
+		return
+	}
+	switch stage {
+	case "local":
+		// The remote facts arrive before the local snapshot: say both, in the
+		// order the summary has always used.
+		fmt.Printf("local    %s  %s  dirty %d\n", shortSHA(res.Local.Head), localBranch(p.parsed.Local), res.Local.Dirty)
+		fmt.Printf("remote   %s  %s  dirty %d\n", shortHead(res.Remote), res.Remote.Branch, res.Remote.Dirty)
+	case "classified":
+		filesEqual := res.Local.Tree != "" && res.Local.Tree == res.Remote.Tree
+		fmt.Printf("history  %s\n", historyLine(res))
+		fmt.Printf("files    %s\n", filesLine(res, filesEqual))
+		fmt.Printf("ignored  %s\n", ignoredLine(res.Mode, res.EffectiveIgnored, res.LocalIgnored, res.Remote.Ignored))
+		fmt.Printf("mapped   %s\n", mappedLine(res))
+	case "sending":
+		warnBranchMismatch(p.parsed.Local, res.Remote)
+		fmt.Printf("syncing  %s (%s)\n", res.Action, humanBytes(res.Bytes))
+	}
+}
+
 func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
-	res, err := syncOnce(cli, parsed)
+	pr := &syncStagePrinter{parsed: parsed, quiet: parsed.JSON}
+	res, err := syncOnce(cli, parsed, syncOnceOptions{quiet: parsed.JSON, stage: pr.onStage})
 	if err != nil {
 		if me, ok := err.(*gitp2p.MappingError); ok {
 			printMappingError(me)
@@ -404,19 +442,8 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		return childrenExit(children)
 	}
 
-	filesEqual := res.Local.Tree != "" && res.Local.Tree == res.Remote.Tree
-	fmt.Printf("local    %s  %s  dirty %d\n", shortSHA(res.Local.Head), localBranch(parsed.Local), res.Local.Dirty)
-	fmt.Printf("remote   %s  %s  dirty %d\n", shortHead(res.Remote), res.Remote.Branch, res.Remote.Dirty)
-	fmt.Printf("history  %s\n", historyLine(res))
-	fmt.Printf("files    %s\n", filesLine(res, filesEqual))
-	fmt.Printf("ignored  %s\n", ignoredLine(res.Mode, res.EffectiveIgnored, res.LocalIgnored, res.Remote.Ignored))
-	fmt.Printf("mapped   %s\n", mappedLine(res))
-
-	// A first sync reports what it set up before anything else: it may well be a
-	// noop afterwards (the cache already held the commit and nothing is dirty).
-	if res.Init != nil {
-		printInit(os.Stdout, res.Init)
-	}
+	// The stage printer and the streaming upload above have already printed
+	// everything that was known while the sync ran; what is left is the verdict.
 	if res.Noop {
 		fmt.Printf("state    already in sync\n")
 		printChildren(children, parsed)
@@ -429,29 +456,6 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		fmt.Printf("dry-run  would send %s (%s)\n", res.Action, humanBytes(res.Bytes))
 		printChildren(children, parsed)
 		return childrenExit(children)
-	}
-	warnBranchMismatch(parsed.Local, res.Remote)
-	fmt.Printf("syncing  %s (%s)\n", res.Action, humanBytes(res.Bytes))
-	if res.Applied != nil {
-		if d := res.Applied.Discarded; d != nil {
-			if d.Commits > 0 {
-				fmt.Printf("discard  %d server commit(s)\n", d.Commits)
-			}
-			if len(d.Paths) > 0 {
-				fmt.Printf("discard  %d server-modified path(s): %s\n", len(d.Paths), summarise(d.Paths, 5))
-			}
-			if len(d.Files) > 0 {
-				fmt.Printf("discard  %d server-only file(s): %s\n", len(d.Files), summarise(d.Files, 5))
-			}
-		}
-		if b := res.Applied.Backup; b != nil {
-			fmt.Printf("backup   %s  (%d path(s), branch %s)\n", b.Path, b.Paths, b.Branch)
-			for _, line := range backupRecoveryLines(b) {
-				fmt.Printf("         %s\n", line)
-			}
-		}
-		fmt.Printf("remote   %s  dirty %d  (applied in %d ms)\n",
-			shortSHA(res.Applied.HeadAfter), res.Applied.Paths, res.Applied.Ms)
 	}
 	fmt.Printf("state    synced\n")
 	printChildren(children, parsed)
@@ -610,7 +614,7 @@ func syncChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
 			defer func() { <-sem }()
 
 			var outBuf, errBuf bytes.Buffer
-			res, err := syncOnce(cli, child)
+			res, err := syncOnce(cli, child, syncOnceOptions{quiet: true})
 			item := childSync{Rel: rel, Local: child.Local, Remote: child.Remote}
 			switch {
 			case err == nil && res.Noop:
@@ -712,7 +716,19 @@ func printMappingError(err *gitp2p.MappingError) {
 
 // printInit reports what a first sync had to set up.
 func printInit(w io.Writer, init *gitp2p.InitReport) {
-	cache := init.Cache
+	printInitCache(w, init.Cache)
+	switch {
+	case init.CloneBytes > 0:
+		fmt.Fprintf(w, "clone    %s into the cache\n", humanBytes(init.CloneBytes))
+	case init.Cache.HasCommit:
+		fmt.Fprintf(w, "clone    0 B (commit already in the cache)\n")
+	}
+	printInitWorktree(w, init.Worktree)
+}
+
+// printInitCache reports the cache repository the first sync picked: what the
+// lookup answered, printed as soon as that answer arrives.
+func printInitCache(w io.Writer, cache gitp2p.CacheInfo) {
 	switch {
 	case cache.Created:
 		fmt.Fprintf(w, "cache    %s  (created, origin %s)\n", cache.Cache, cache.Origin)
@@ -721,13 +737,11 @@ func printInit(w io.Writer, init *gitp2p.InitReport) {
 	default:
 		fmt.Fprintf(w, "cache    %s\n", cache.Cache)
 	}
-	switch {
-	case init.CloneBytes > 0:
-		fmt.Fprintf(w, "clone    %s into the cache\n", humanBytes(init.CloneBytes))
-	case cache.HasCommit:
-		fmt.Fprintf(w, "clone    0 B (commit already in the cache)\n")
-	}
-	wt := init.Worktree
+}
+
+// printInitWorktree reports the worktree created for the target, from the step
+// frame the server streams when the worktree exists.
+func printInitWorktree(w io.Writer, wt gitp2p.InitResult) {
 	branch := wt.Branch
 	if wt.Detached {
 		branch = "detached"
@@ -1224,8 +1238,9 @@ func (c *httpClaimer) Claim(ctx context.Context, repo string, owner gitp2p.Owner
 // httpInitializer talks to the cache and init endpoints. It is only used when a
 // forced sync targets a path that does not exist yet.
 type httpInitializer struct {
-	cli  *client.Client
-	user string
+	cli   *client.Client
+	user  string
+	quiet bool
 }
 
 func (i *httpInitializer) postJSON(ctx context.Context, path string, body any, out any) error {
@@ -1257,6 +1272,12 @@ func (i *httpInitializer) LookupCache(ctx context.Context, req gitp2p.CacheReque
 		req.User = i.user
 	}
 	err := i.postJSON(ctx, "/api/gitp2p/_cache/lookup", req, &out)
+	if err == nil && !i.quiet {
+		printInitCache(os.Stdout, out)
+		if out.HasCommit {
+			fmt.Println("clone    0 B (commit already in the cache)")
+		}
+	}
 	return out, err
 }
 
@@ -1299,22 +1320,108 @@ func (i *httpInitializer) PushCache(ctx context.Context, cache string, bundle []
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("cache fetch failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
-	return json.Unmarshal(raw, &out)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return err
+	}
+	if !i.quiet {
+		fmt.Printf("clone    %s into the cache\n", humanBytes(int64(len(bundle))))
+	}
+	return nil
 }
 
+// InitWorktree reads the streaming init response: the worktree step prints the
+// line as soon as the worktree exists, before the rest of the sync asks the
+// checkout for its state.
 func (i *httpInitializer) InitWorktree(ctx context.Context, req gitp2p.InitRequest) (gitp2p.InitResult, error) {
 	var out gitp2p.InitResult
 	// The target path travels in the URL, like every other per-checkout call.
-	path := "/api/gitp2p/" + gitp2p.EncodeRepo(req.Target) + "/init"
-	err := i.postJSON(ctx, path, req, &out)
-	return out, err
+	path := "/api/gitp2p/" + gitp2p.EncodeRepo(req.Target) + "/init/stream"
+	done, err := i.cli.ConsumeStream(http.MethodPost, path, req, func(ev client.StreamEvent, raw map[string]any) error {
+		switch ev.Type {
+		case "step":
+			if !i.quiet && mapString(raw, "step") == "worktree" {
+				printInitWorktree(os.Stdout, initResultFromFields(raw))
+			}
+		case "error":
+			return fmt.Errorf("init: %s", ev.Message)
+		}
+		return nil
+	})
+	if err != nil {
+		return out, err
+	}
+	if err := decodeStreamResponse(done, &out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// decodeStreamResponse decodes the "response" field of a stream's done frame
+// into out: the streaming endpoint carries the same document as the JSON one.
+func decodeStreamResponse(done map[string]any, out any) error {
+	raw, ok := done["response"]
+	if !ok {
+		return fmt.Errorf("stream ended without a result")
+	}
+	payload, err := json.Marshal(raw)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(payload, out)
+}
+
+// mapString reads a string field out of a stream frame.
+func mapString(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return v
+}
+
+// mapBool reads a boolean field out of a stream frame.
+func mapBool(m map[string]any, key string) bool {
+	v, _ := m[key].(bool)
+	return v
+}
+
+// mapInt reads a number field out of a stream frame.
+func mapInt(m map[string]any, key string) int {
+	v, _ := m[key].(float64)
+	return int(v)
+}
+
+// mapStrings reads a string list out of a stream frame.
+func mapStrings(m map[string]any, key string) []string {
+	list, _ := m[key].([]any)
+	out := make([]string, 0, len(list))
+	for _, it := range list {
+		if s, ok := it.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func initResultFromFields(raw map[string]any) gitp2p.InitResult {
+	return gitp2p.InitResult{
+		Path:     mapString(raw, "path"),
+		Branch:   mapString(raw, "branch"),
+		Detached: mapBool(raw, "detached"),
+		Created:  mapBool(raw, "created"),
+		Warning:  mapString(raw, "warning"),
+	}
 }
 
 // httpUploader posts the plan and the bundle as multipart/form-data: the meta
 // part carries the landing instructions and the effective exclusion set, the
 // bundle part carries the objects.
-type httpUploader struct{ cli *client.Client }
+type httpUploader struct {
+	cli   *client.Client
+	quiet bool
+}
 
+// UploadSync posts the plan and the bundle as multipart/form-data to the
+// streaming sync endpoint and prints the steps of the apply as they arrive:
+// the meta part carries the landing instructions and the effective exclusion
+// set, the bundle part carries the objects.
 func (u *httpUploader) UploadSync(ctx context.Context, req gitp2p.SyncRequest, bundle []byte) (gitp2p.SyncResponse, error) {
 	var out gitp2p.SyncResponse
 
@@ -1338,31 +1445,60 @@ func (u *httpUploader) UploadSync(ctx context.Context, req gitp2p.SyncRequest, b
 		return out, err
 	}
 
-	path := "/api/gitp2p/" + gitp2p.EncodeRepo(req.Repo) + "/sync"
-	httpReq, err := u.cli.NewRequest(http.MethodPost, path, &body)
-	if err != nil {
-		return out, err
-	}
-	httpReq = httpReq.WithContext(ctx)
-	httpReq.Header.Set("Content-Type", mw.FormDataContentType())
-
-	resp, err := u.cli.Do(httpReq)
-	if err != nil {
-		return out, err
-	}
-	defer resp.Body.Close()
-	payload, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		msg := strings.TrimSpace(string(payload))
-		if resp.StatusCode == http.StatusConflict {
-			return out, &gitp2p.ConflictError{Reason: msg}
+	path := "/api/gitp2p/" + gitp2p.EncodeRepo(req.Repo) + "/sync/stream"
+	done, err := u.cli.ConsumeStream(http.MethodPost, path, client.StreamRawBody{
+		Reader:      &body,
+		ContentType: mw.FormDataContentType(),
+	}, func(ev client.StreamEvent, raw map[string]any) error {
+		switch ev.Type {
+		case "step":
+			if !u.quiet {
+				printSyncStep(raw)
+			}
+		case "error":
+			if mapBool(raw, "conflict") {
+				return &gitp2p.ConflictError{Reason: ev.Message}
+			}
+			return fmt.Errorf("sync failed: %s", ev.Message)
 		}
-		return out, fmt.Errorf("sync failed (%d): %s", resp.StatusCode, msg)
+		return nil
+	})
+	if err != nil {
+		return out, err
 	}
-	if err := json.Unmarshal(payload, &out); err != nil {
+	if err := decodeStreamResponse(done, &out); err != nil {
 		return out, fmt.Errorf("sync response: %w", err)
 	}
 	return out, nil
+}
+
+// printSyncStep renders one step of the streaming apply in the lines the
+// command has always printed.
+func printSyncStep(raw map[string]any) {
+	switch mapString(raw, "step") {
+	case "discard":
+		commits := mapInt(raw, "commits")
+		paths := mapStrings(raw, "paths")
+		files := mapStrings(raw, "files")
+		if commits > 0 {
+			fmt.Printf("discard  %d server commit(s)\n", commits)
+		}
+		if len(paths) > 0 {
+			fmt.Printf("discard  %d server-modified path(s): %s\n", len(paths), summarise(paths, 5))
+		}
+		if len(files) > 0 {
+			fmt.Printf("discard  %d server-only file(s): %s\n", len(files), summarise(files, 5))
+		}
+	case "backup":
+		fmt.Printf("backup   %s  (%d path(s), branch %s)\n",
+			mapString(raw, "path"), mapInt(raw, "paths"), mapString(raw, "branch"))
+		for _, line := range mapStrings(raw, "recovery") {
+			fmt.Printf("         %s\n", line)
+		}
+	case "applied":
+		fmt.Printf("remote   %s  dirty %d  (applied in %d ms)\n",
+			shortSHA(mapString(raw, "head")), mapInt(raw, "paths"), mapInt(raw, "ms"))
+	}
 }
 
 func short(f gitp2p.Facts) string { return shortSHA(f.Head) }
