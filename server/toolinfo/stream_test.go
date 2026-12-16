@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -183,5 +185,93 @@ func TestFormatToolLine(t *testing.T) {
 	if line := formatTool(Tool{Name: "go", Version: "go1.25.3", Path: "/usr/local/go/bin/go",
 		GOROOT: "/usr/local/go", GOPATH: "/root/go"}); !strings.Contains(line, "GOROOT=/usr/local/go") {
 		t.Fatalf("go line lost GOROOT: %q", line)
+	}
+}
+
+// TestInfoStreamAggregatesEveryPart: `info all` is one request that streams each
+// part and closes with the aggregate document.
+func TestInfoStreamAggregatesEveryPart(t *testing.T) {
+	cacheRoot := t.TempDir()
+	repoDir := filepath.Join(cacheRoot, "app")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFileFor(t, cacheRoot, ".gitp2p-repos.json", `{"version":2,"entries":[{"name":"app","path":"`+repoDir+`","origin":"git@github.com:x/app.git","normalized":"github.com/x/app","created_at":"2026-12-16T10:00:00+08:00"}]}`)
+
+	frames, _ := streamFrames(t, func(pw *progress.Writer) error {
+		return InfoStream(pw, cacheRoot, InfoOptions{OSInfoOptions: OSInfoOptions{IntervalMS: 0}})
+	})
+
+	var lines []string
+	var done map[string]any
+	for _, frame := range frames {
+		switch frame["type"] {
+		case "log":
+			lines = append(lines, frame["message"].(string))
+		case "done":
+			done = frame
+		}
+	}
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{"part      os", "part      tools", "part      repos", "part      worktrees"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("no %q line in:\n%s", want, joined)
+		}
+	}
+	if done == nil {
+		t.Fatal("no done frame")
+	}
+	doc, ok := done["document"].(map[string]any)
+	if !ok || doc["kind"] != "info" {
+		t.Fatalf("document = %+v", done["document"])
+	}
+	for _, part := range []string{"os", "tools", "repos", "worktrees", "summary"} {
+		if _, ok := doc[part]; !ok {
+			t.Fatalf("the aggregate is missing %q: %+v", part, doc)
+		}
+	}
+	summary := doc["summary"].(map[string]any)
+	if summary["repos"] != float64(1) {
+		t.Fatalf("summary = %+v", summary)
+	}
+}
+
+// TestInfoStreamKeepsGoingWhenAPartFails: a missing cache root costs the repo
+// parts and nothing else.
+func TestInfoStreamKeepsGoingWhenAPartFails(t *testing.T) {
+	frames, _ := streamFrames(t, func(pw *progress.Writer) error {
+		return InfoStream(pw, filepath.Join(t.TempDir(), "missing"), InfoOptions{OSInfoOptions: OSInfoOptions{IntervalMS: 0}})
+	})
+	var done map[string]any
+	for _, frame := range frames {
+		if frame["type"] == "done" {
+			done = frame
+		}
+	}
+	doc := done["document"].(map[string]any)
+	if _, ok := doc["os"]; !ok {
+		t.Fatal("the os part is missing from a run whose repo part failed")
+	}
+	errors, ok := doc["errors"].([]any)
+	if !ok || len(errors) != 2 {
+		t.Fatalf("errors = %+v, want the two repo parts", doc["errors"])
+	}
+	for _, entry := range errors {
+		part := entry.(map[string]any)["part"]
+		if part != "repos" && part != "worktrees" {
+			t.Fatalf("unexpected failing part %q", part)
+		}
+	}
+}
+
+// writeFileFor drops a fixture file under dir.
+func writeFileFor(t *testing.T, dir, name, content string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

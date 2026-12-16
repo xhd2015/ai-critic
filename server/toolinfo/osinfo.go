@@ -89,6 +89,16 @@ const defaultInterval = time.Second
 
 // OSInfoStream collects the machine image, streaming every finished section.
 func OSInfoStream(pw *progress.Writer, opts OSInfoOptions) error {
+	doc, err := osInfoRun(pw, opts, true)
+	if err != nil {
+		return err
+	}
+	return pw.EmitDone(map[string]any{"document": doc})
+}
+
+// osInfoRun collects the machine image and leaves the closing frame to its
+// caller, so `info all` can stream several parts and close once.
+func osInfoRun(pw *progress.Writer, opts OSInfoOptions, emitState bool) (OSInfoDoc, error) {
 	start := time.Now()
 	ctx := context.Background()
 	// The request body sends -1 when --interval was not given, so an explicit
@@ -117,26 +127,26 @@ func OSInfoStream(pw *progress.Writer, opts OSInfoOptions) error {
 	if err := emit(pw, "host", "%s  machine-id %s  %s  uptime %s",
 		doc.Host.Hostname, shortID(doc.Host.MachineID), firstNonEmpty(doc.Host.Timezone, "-"),
 		uptimeText()); err != nil {
-		return err
+		return doc, err
 	}
 
 	doc.OS = collectOS()
 	if err := emit(pw, "os", "%s  (%s, ID_LIKE=%s)  glibc %s  %s",
 		doc.OS.Pretty, doc.OS.ID, firstNonEmpty(doc.OS.IDLike, "-"),
 		firstNonEmpty(doc.OS.GLibc, "?"), firstNonEmpty(doc.OS.PkgManager, "?")); err != nil {
-		return err
+		return doc, err
 	}
 
 	doc.Kernel = collectKernel()
 	if err := emit(pw, "kernel", "%s  %s  boot %s",
 		doc.Kernel.Release, doc.Kernel.Arch, firstNonEmpty(doc.Kernel.BootTime, "?")); err != nil {
-		return err
+		return doc, err
 	}
 
 	doc.Virt, doc.Notes = collectVirt(doc.Notes)
 	if err := emit(pw, "virt", "vm=%s%s  container=%s%s",
 		doc.Virt.VM, vendorSuffix(doc.Virt.VMVendor), doc.Virt.Container, orchestratorSuffix(doc.Virt.Orchestrator)); err != nil {
-		return err
+		return doc, err
 	}
 	if len(doc.Virt.Evidence) > 0 {
 		_ = emitIndent(pw, "evidence: %s", strings.Join(doc.Virt.Evidence, " · "))
@@ -146,12 +156,12 @@ func OSInfoStream(pw *progress.Writer, opts OSInfoOptions) error {
 	if err := emit(pw, "cpu", "%s  ×%d thread(s), %d core × %d socket%s",
 		firstNonEmpty(doc.CPU.Model, "unknown cpu"), doc.CPU.Threads, doc.CPU.Cores, doc.CPU.Sockets,
 		mhzSuffix(doc.CPU.MaxMHz)); err != nil {
-		return err
+		return doc, err
 	}
 
 	doc.Memory = collectMemoryStatic()
 	if err := emit(pw, "memory", "%s total%s", humanBytes(doc.Memory.TotalBytes), modulesSuffix(doc.Memory)); err != nil {
-		return err
+		return doc, err
 	}
 
 	doc.Disk = collectDisk()
@@ -180,14 +190,14 @@ func OSInfoStream(pw *progress.Writer, opts OSInfoOptions) error {
 	if err := emit(pw, "limits", "nofile %d/%d  file-max %d  somaxconn %d  selinux=%s",
 		doc.Limits.Nofile.Soft, doc.Limits.Nofile.Hard, doc.Limits.FileMax, doc.Limits.Somaxconn,
 		firstNonEmpty(doc.Limits.SELinux, "unknown")); err != nil {
-		return err
+		return doc, err
 	}
 
 	doc.Cgroup = collectCgroupLimits()
 	if err := emit(pw, "cgroup", "v%d  memory.max %s  cpu.max %s  pids.max %s",
 		doc.Cgroup.Version, cgroupLimitText(doc.Cgroup.MemoryMax),
 		firstNonEmpty(doc.Cgroup.CPUMax, "-"), cgroupLimitText(doc.Cgroup.PidsMax)); err != nil {
-		return err
+		return doc, err
 	}
 
 	doc.Work = collectWork()
@@ -201,17 +211,19 @@ func OSInfoStream(pw *progress.Writer, opts OSInfoOptions) error {
 	// --- live sections: one sampling window (or more) -----------------------
 	if interval <= 0 {
 		doc.Collector.DurationMS = time.Since(start).Milliseconds()
-		if err := emit(pw, "state", "collected in %s  (live metrics skipped: --interval 0)",
-			durationText(time.Since(start))); err != nil {
-			return err
+		if emitState {
+			if err := emit(pw, "state", "collected in %s  (live metrics skipped: --interval 0)",
+				durationText(time.Since(start))); err != nil {
+				return doc, err
+			}
 		}
-		return pw.EmitDone(map[string]any{"document": doc})
+		return doc, nil
 	}
 
 	live, err := sampleLive(ctx, interval, samples)
 	if err != nil {
 		if err := emitWarn(pw, "live metrics unavailable: %v", err); err != nil {
-			return err
+			return doc, err
 		}
 	} else {
 		doc.CPU.Usage = live.CPU
@@ -221,7 +233,7 @@ func OSInfoStream(pw *progress.Writer, opts OSInfoOptions) error {
 		doc.Time = live.Time
 
 		if err := emit(pw, "cpu-use", "%s", cpuUsageLine(doc.CPU.Usage)); err != nil {
-			return err
+			return doc, err
 		}
 		for _, line := range cpuUsageDetails(doc.CPU.Usage, doc.Time) {
 			_ = emitIndent(pw, "%s", line)
@@ -240,10 +252,12 @@ func OSInfoStream(pw *progress.Writer, opts OSInfoOptions) error {
 	}
 
 	doc.Collector.DurationMS = time.Since(start).Milliseconds()
-	if err := emit(pw, "state", "collected in %s", durationText(time.Since(start))); err != nil {
-		return err
+	if emitState {
+		if err := emit(pw, "state", "collected in %s", durationText(time.Since(start))); err != nil {
+			return doc, err
+		}
 	}
-	return pw.EmitDone(map[string]any{"document": doc})
+	return doc, nil
 }
 
 // trimDeviceMounts keeps the mounts a reader cares about: the ones reported in

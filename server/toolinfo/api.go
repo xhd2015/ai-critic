@@ -7,17 +7,39 @@ import (
 	"github.com/xhd2015/ai-critic/server/streaming/progress"
 )
 
-// RegisterAPI registers the tool-inventory and machine-image endpoints the
-// remote-agent CLI streams from.
+// Options configures the info endpoints.
+type Options struct {
+	// CacheRoot is where gitp2p keeps repositories (default /work/repos), so the
+	// repo parts of `info all` read the same place the gitp2p bridge serves.
+	CacheRoot string
+}
+
+// RegisterAPI registers the info endpoints the remote-agent CLI streams from.
 func RegisterAPI(mux *http.ServeMux) {
-	mux.HandleFunc("/api/remote-agent/tools/collect/stream", func(w http.ResponseWriter, r *http.Request) {
+	RegisterAPIWith(mux, Options{})
+}
+
+// RegisterAPIWith registers the same endpoints with an explicit cache root.
+func RegisterAPIWith(mux *http.ServeMux, opts Options) {
+	if opts.CacheRoot == "" {
+		opts.CacheRoot = "/work/repos"
+	}
+	mux.HandleFunc("/api/remote-agent/info/tools/stream", func(w http.ResponseWriter, r *http.Request) {
 		handleStream(w, r, func(pw *progress.Writer, body streamBody) error {
 			return CollectStream(pw, CollectOptions{AllUsers: body.AllUsers, Users: body.Users})
 		})
 	})
-	mux.HandleFunc("/api/remote-agent/tools/os-info/stream", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/remote-agent/info/os/stream", func(w http.ResponseWriter, r *http.Request) {
 		handleStream(w, r, func(pw *progress.Writer, body streamBody) error {
 			return OSInfoStream(pw, OSInfoOptions{IntervalMS: body.IntervalMS, Samples: body.Samples})
+		})
+	})
+	mux.HandleFunc("/api/remote-agent/info/all/stream", func(w http.ResponseWriter, r *http.Request) {
+		handleStream(w, r, func(pw *progress.Writer, body streamBody) error {
+			return InfoStream(pw, opts.CacheRoot, InfoOptions{
+				OSInfoOptions:  OSInfoOptions{IntervalMS: body.IntervalMS, Samples: body.Samples},
+				CollectOptions: CollectOptions{AllUsers: body.AllUsers, Users: body.Users},
+			})
 		})
 	})
 }

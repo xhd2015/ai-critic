@@ -61,6 +61,16 @@ type CollectHost struct {
 // CollectStream inventories the tools of every requested user, streaming one
 // section per user and one line per tool.
 func CollectStream(pw *progress.Writer, opts CollectOptions) error {
+	doc, err := collectRun(pw, opts, true)
+	if err != nil {
+		return err
+	}
+	return pw.EmitDone(map[string]any{"document": doc})
+}
+
+// collectRun does the work and leaves the closing frame to its caller, because
+// `info all` streams several parts and closes once.
+func collectRun(pw *progress.Writer, opts CollectOptions, emitState bool) (CollectDoc, error) {
 	start := time.Now()
 	ctx := context.Background()
 
@@ -74,13 +84,13 @@ func CollectStream(pw *progress.Writer, opts CollectOptions) error {
 	if err := emit(pw, "host", "%s · %s · %s",
 		firstNonEmpty(doc.Host.OS, "unknown os"), firstNonEmpty(doc.Host.Kernel, "unknown kernel"),
 		firstNonEmpty(doc.Host.Arch, "unknown arch")); err != nil {
-		return err
+		return doc, err
 	}
 	_ = summary
 
 	users, err := resolveUsers(opts.AllUsers, opts.Users)
 	if err != nil {
-		return err
+		return doc, err
 	}
 
 	// A non-root server can only see itself; saying so is better than printing a
@@ -88,7 +98,7 @@ func CollectStream(pw *progress.Writer, opts CollectOptions) error {
 	if opts.AllUsers && os.Getuid() != 0 {
 		if err := emitWarn(pw, "not root: only %s's tools are visible; --all-users needs a root server user",
 			users[0].Name); err != nil {
-			return err
+			return doc, err
 		}
 	}
 
@@ -101,11 +111,13 @@ func CollectStream(pw *progress.Writer, opts CollectOptions) error {
 	}
 
 	doc.Collector.DurationMS = time.Since(start).Milliseconds()
-	if err := emit(pw, "state", "collected %d scope(s), %d tool(s), %d missing in %s",
-		len(doc.Scopes), totalTools, totalMissing, durationText(time.Since(start))); err != nil {
-		return err
+	if emitState {
+		if err := emit(pw, "state", "collected %d scope(s), %d tool(s), %d missing in %s",
+			len(doc.Scopes), totalTools, totalMissing, durationText(time.Since(start))); err != nil {
+			return doc, err
+		}
 	}
-	return pw.EmitDone(map[string]any{"document": doc})
+	return doc, nil
 }
 
 // collectScope inventories one user, streaming as it goes.

@@ -1,0 +1,524 @@
+package agentcli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/xhd2015/ai-critic/client"
+	"github.com/xhd2015/ai-critic/cmd/agentcli/streamcmd"
+	lessflags "github.com/xhd2015/less-flags"
+)
+
+const infoHelp = `Usage: remote-agent info <command> [OPTIONS]
+
+Collect what is on the remote machine and what the machine is: the facts a
+rebuilt or reset host loses first.
+
+Commands:
+  tools      toolchain inventory per user: version, install path, package owner,
+             other copies on PATH, go environment
+  os         machine image: os, virtualisation, cpu, memory, disk, network,
+             container limits, plus live cpu/memory usage and io pressure
+  repos      repository caches under /work/repos with origin and creation time
+  worktrees  the caches plus the worktrees checked out of them, from git
+  all        every part above, collected by the server in one request
+
+Every command streams as it collects; --json prints one document instead.
+--save writes that document under the data dir for this server and says where.
+
+Examples:
+  remote-agent info os
+  remote-agent info tools --all-users
+  remote-agent info all
+  remote-agent info all --json > server.info.json
+  remote-agent info all --save
+`
+
+const infoToolsHelp = `Usage: remote-agent info tools [OPTIONS]
+
+Inventory the tools installed for one or more users: name, version, absolute
+path, which package manager owns it, other copies on PATH, and the per-user
+toolchains.
+
+Options:
+  --all-users      every non-system user with a home directory (default: the
+                   server's own user)
+  --user NAME      inventory this user (repeatable)
+  --json           print one JSON document instead of streamed lines
+  --save [PATH]    write the document under the data dir (implies --json)
+  -h, --help       Show this help message.
+
+Exit status: 0 when the inventory was collected (a missing tool is data), 1 on an
+error (unreachable server, unknown flag, unwritable save path).
+`
+
+const infoOSHelp = `Usage: remote-agent info os [OPTIONS]
+
+Describe the machine: os and kernel, whether it runs on a hypervisor and/or in a
+container, cpu model and topology, memory and its modules, disk, network,
+container limits and process limits, then sample one window for cpu usage,
+memory usage and io pressure.
+
+Options:
+  --interval DUR   sampling window for the usage and io sections (default 1s;
+                   0 collects the static sections only)
+  --samples N      average over N windows (default 1)
+  --json           print one JSON document instead of streamed lines
+  --save [PATH]    write the document under the data dir (implies --json)
+  -h, --help       Show this help message.
+`
+
+const infoReposHelp = `Usage: remote-agent info repos [OPTIONS]
+
+List the repository caches gitp2p keeps on the machine: name, origin, absolute
+path, when it was created, by whom, and when it was last used. An entry whose
+directory is gone is shown as stale.
+
+Options:
+  --json           print one JSON document instead of a streamed tree
+  --save [PATH]    write the document under the data dir (implies --json)
+  -h, --help       Show this help message.
+`
+
+const infoWorktreesHelp = `Usage: remote-agent info worktrees [OPTIONS]
+
+List the caches and the worktrees checked out of each one, as git reports them
+right now (a cache that cannot be read keeps an error and does not hide the
+others).
+
+Options:
+  --json           print one JSON document instead of a streamed tree
+  --save [PATH]    write the document under the data dir (implies --json)
+  -h, --help       Show this help message.
+`
+
+const infoAllHelp = `Usage: remote-agent info all [OPTIONS]
+
+Everything the other commands report, collected by the server in one request:
+os and live usage, the tool inventory, the repository caches and their worktrees.
+
+Options:
+  --interval DUR   sampling window for the usage and io sections (default 1s;
+                   0 collects the static sections only)
+  --samples N      average over N windows (default 1)
+  --all-users      inventory every user's tools, not just the server's own
+  --user NAME      inventory this user's tools (repeatable)
+  --json           print one JSON document instead of streamed lines
+  --save [PATH]    write the document under the data dir (implies --json)
+  -h, --help       Show this help message.
+
+The saved file is <data dir>/servers/<server-id>/info.json, where the server id
+is the alias when you connect through one, else host_port. A failed part does not
+fail the run: it is reported in the document's errors and on stderr.
+`
+
+// The info commands take no positional arguments, so the --save varargs flag
+// (which slurps tokens that do not start with "-") cannot confuse anything else.
+// Each command starts its parser from a real flag: less-flags has no empty
+// builder constructor.
+
+// runInfo dispatches the info command group.
+func runInfo(resolve func() (*client.Client, error), args []string) error {
+	if len(args) == 0 {
+		fmt.Print(infoHelp)
+		return nil
+	}
+	switch args[0] {
+	case "tools":
+		return runInfoTools(resolve, args[1:])
+	case "os":
+		return runInfoOS(resolve, args[1:])
+	case "repos":
+		return runInfoRepos(resolve, args[1:])
+	case "worktrees":
+		return runInfoWorktrees(resolve, args[1:])
+	case "all":
+		return runInfoAll(resolve, args[1:])
+	case "-h", "--help", "help":
+		fmt.Print(infoHelp)
+		return nil
+	default:
+		return fmt.Errorf("unknown info command %q (want tools, os, repos, worktrees or all); see 'remote-agent info -h'", args[0])
+	}
+}
+
+// runInfoTools streams the per-user tool inventory.
+func runInfoTools(resolve func() (*client.Client, error), args []string) error {
+	var allUsers, jsonOut bool
+	var users []string
+	var save *[]string
+	args, err := lessflags.
+		Bool("--json", &jsonOut).
+		Bool("--all-users", &allUsers).
+		StringSlice("--user", &users).
+		Varargs("--save", &save).
+		HelpFunc("-h,--help", func() { fmt.Print(infoToolsHelp) }).
+		HelpNoExit().
+		Parse(args)
+	if err != nil {
+		if errors.Is(err, lessflags.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if len(args) > 0 {
+		return fmt.Errorf("info tools takes no positional arguments, got %v; see 'remote-agent info tools -h'", args)
+	}
+	body := map[string]any{"all_users": allUsers}
+	if len(users) > 0 {
+		body["users"] = users
+	}
+	return runInfoCommand(resolve, infoRequest{
+		path: "/api/remote-agent/info/tools/stream", body: body,
+		json: jsonOut, save: save, saveName: "info.tools.json",
+	})
+}
+
+// runInfoOS streams the machine image.
+func runInfoOS(resolve func() (*client.Client, error), args []string) error {
+	var interval string
+	var samples int
+	var jsonOut bool
+	var save *[]string
+	args, err := lessflags.
+		Bool("--json", &jsonOut).
+		String("--interval", &interval).
+		Int("--samples", &samples).
+		Varargs("--save", &save).
+		HelpFunc("-h,--help", func() { fmt.Print(infoOSHelp) }).
+		HelpNoExit().
+		Parse(args)
+	if err != nil {
+		if errors.Is(err, lessflags.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if len(args) > 0 {
+		return fmt.Errorf("info os takes no positional arguments, got %v; see 'remote-agent info os -h'", args)
+	}
+	intervalMS, err := infoIntervalMS(interval)
+	if err != nil {
+		return err
+	}
+	body := map[string]any{"interval_ms": intervalMS}
+	if samples > 0 {
+		body["samples"] = samples
+	}
+	return runInfoCommand(resolve, infoRequest{
+		path: "/api/remote-agent/info/os/stream", body: body,
+		json: jsonOut, save: save, saveName: "info.os.json",
+	})
+}
+
+// runInfoRepos streams the registry.
+func runInfoRepos(resolve func() (*client.Client, error), args []string) error {
+	return runInfoList(resolve, args, infoRequest{
+		path: "/api/gitp2p/_repos/list/stream", saveName: "info.repos.json",
+	})
+}
+
+// runInfoWorktrees streams the caches with their live worktrees.
+func runInfoWorktrees(resolve func() (*client.Client, error), args []string) error {
+	return runInfoList(resolve, args, infoRequest{
+		path: "/api/gitp2p/_repos/worktrees/stream", saveName: "info.worktrees.json",
+	})
+}
+
+// runInfoList is the shared body of the two repo listings: --json and --save,
+// nothing else.
+func runInfoList(resolve func() (*client.Client, error), args []string, req infoRequest) error {
+	var jsonOut bool
+	var save *[]string
+	help := func() { fmt.Print(infoReposHelp) }
+	if req.saveName == "info.worktrees.json" {
+		help = func() { fmt.Print(infoWorktreesHelp) }
+	}
+	args, err := lessflags.
+		Bool("--json", &jsonOut).
+		Varargs("--save", &save).
+		HelpFunc("-h,--help", help).
+		HelpNoExit().
+		Parse(args)
+	if err != nil {
+		if errors.Is(err, lessflags.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if len(args) > 0 {
+		return fmt.Errorf("info %s takes no positional arguments, got %v",
+			strings.TrimSuffix(strings.TrimPrefix(req.saveName, "info."), ".json"), args)
+	}
+	req.json, req.save = jsonOut, save
+	return runInfoCommand(resolve, req)
+}
+
+// runInfoAll collects everything through one request.
+func runInfoAll(resolve func() (*client.Client, error), args []string) error {
+	var interval string
+	var samples int
+	var allUsers, jsonOut bool
+	var users []string
+	var save *[]string
+	args, err := lessflags.
+		Bool("--json", &jsonOut).
+		String("--interval", &interval).
+		Int("--samples", &samples).
+		Bool("--all-users", &allUsers).
+		StringSlice("--user", &users).
+		Varargs("--save", &save).
+		HelpFunc("-h,--help", func() { fmt.Print(infoAllHelp) }).
+		HelpNoExit().
+		Parse(args)
+	if err != nil {
+		if errors.Is(err, lessflags.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if len(args) > 0 {
+		return fmt.Errorf("info all takes no positional arguments, got %v; see 'remote-agent info all -h'", args)
+	}
+	intervalMS, err := infoIntervalMS(interval)
+	if err != nil {
+		return err
+	}
+	body := map[string]any{"interval_ms": intervalMS, "all_users": allUsers}
+	if samples > 0 {
+		body["samples"] = samples
+	}
+	if len(users) > 0 {
+		body["users"] = users
+	}
+	return runInfoCommand(resolve, infoRequest{
+		path: "/api/remote-agent/info/all/stream", body: body,
+		json: jsonOut, save: save, saveName: "info.json",
+	})
+}
+
+// infoIntervalMS turns --interval into the window the server should sample. Not
+// passing the flag means -1 ("the server's default"), which is how an explicit
+// "--interval 0" keeps its meaning: static sections only.
+func infoIntervalMS(interval string) (int, error) {
+	if interval == "" {
+		return -1, nil
+	}
+	parsed, err := time.ParseDuration(interval)
+	if err != nil {
+		return 0, fmt.Errorf("--interval %q: want a duration like 1s or 500ms", interval)
+	}
+	if parsed < 0 {
+		return 0, fmt.Errorf("--interval must not be negative (got %q)", interval)
+	}
+	return int(parsed.Milliseconds()), nil
+}
+
+// infoRequest is one info subcommand: where to ask, and where to put the answer.
+type infoRequest struct {
+	path     string
+	body     map[string]any
+	json     bool
+	save     *[]string // nil when --save was not given
+	saveName string
+}
+
+// runInfoCommand runs one info command: stream the lines, print the document, or
+// save it. Saving needs the resolved server first, because the default location
+// is per server.
+func runInfoCommand(resolve func() (*client.Client, error), req infoRequest) error {
+	saveMode := req.save != nil
+	var savePath string
+	getClient := func() (*client.Client, error) {
+		c, err := resolve()
+		if err != nil {
+			return nil, err
+		}
+		if saveMode {
+			path, err := infoSavePath(infoSavePaths(req.save), req.saveName, c.Server)
+			if err != nil {
+				return nil, err
+			}
+			savePath = path
+		}
+		return c, nil
+	}
+
+	spec := streamcmd.Spec{Method: http.MethodPost, Path: req.path, Body: req.body}
+	if !saveMode && !req.json {
+		// Streaming text: print each finished line as it arrives.
+		spec.Printer = streamcmd.Printer{Log: printInfoLine}
+		return streamcmd.Run(getClient, spec)
+	}
+	spec.After = func(done map[string]any) error {
+		doc := infoDocument(done)
+		if !saveMode {
+			return printJSONValue(doc)
+		}
+		encoded, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := writeFileAtomic(savePath, append(encoded, '\n')); err != nil {
+			return fmt.Errorf("save %s: %w", savePath, err)
+		}
+		if req.json {
+			fmt.Println(string(encoded))
+			return nil
+		}
+		fmt.Printf("%-9s %s\n", "saved", savePath)
+		return nil
+	}
+	return streamcmd.Run(getClient, spec)
+}
+
+// infoDocument pulls the document out of the closing frame. The tools endpoints
+// call it "document", the gitp2p endpoints call it "response"; either way the
+// envelope itself is not what the caller wants.
+func infoDocument(done map[string]any) any {
+	if doc, ok := done["document"]; ok {
+		return doc
+	}
+	if doc, ok := done["response"]; ok {
+		return doc
+	}
+	return done
+}
+
+// printJSONValue prints one JSON document, indented.
+func printJSONValue(v any) error {
+	encoded, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(encoded))
+	return nil
+}
+
+// printInfoLine prints one streamed line. The server renders these with their own
+// label alignment and marks them verbatim; anything unmarked gets the usual
+// indent so it does not collide with the labels.
+func printInfoLine(ev client.StreamEvent) error {
+	if ev.Verbatim {
+		fmt.Println(ev.Message)
+	} else {
+		fmt.Printf("  %s\n", ev.Message)
+	}
+	streamcmd.FlushStdout()
+	return nil
+}
+
+// infoDataDir is the product data directory: ~/.ai-critic, unless the host that
+// embedded this CLI (devnet) names its own.
+func infoDataDir() string {
+	if dir := remoteDataDir(); dir != "" {
+		return dir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".ai-critic")
+}
+
+// infoSavePaths is the --save value: the paths given, with an empty list meaning
+// "the default location".
+func infoSavePaths(value *[]string) []string {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
+// infoSavePath answers where --save writes: the path given, or
+// <data dir>/servers/<server-id>/<name>.
+func infoSavePath(args []string, name, server string) (string, error) {
+	if len(args) > 1 {
+		return "", fmt.Errorf("--save takes at most one path (got %d)", len(args))
+	}
+	if len(args) == 1 {
+		return expandHome(args[0]), nil
+	}
+	dataDir := infoDataDir()
+	if dataDir == "" {
+		return "", fmt.Errorf("--save: cannot resolve the data directory (set HOME)")
+	}
+	id := infoServerID(server)
+	if id == "" {
+		return "", fmt.Errorf("--save: cannot derive a server id from %q", server)
+	}
+	return filepath.Join(dataDir, "servers", id, name), nil
+}
+
+// infoServerID names the directory a server's saved documents live in: the alias
+// this command connected through, else the address with the punctuation removed.
+func infoServerID(server string) string {
+	if alias := activeAliasName; alias != "" {
+		return sanitizeServerID(alias)
+	}
+	return sanitizeServerID(server)
+}
+
+var serverIDUnsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// sanitizeServerID turns a server URL (or alias) into one path component.
+func sanitizeServerID(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if parsed, err := url.Parse(raw); err == nil && parsed.Host != "" {
+		host := parsed.Host
+		if parsed.Scheme == "" {
+			host = parsed.Path
+		}
+		raw = host
+	}
+	raw = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(raw, "http://"), "https://"), "/")
+	raw = serverIDUnsafe.ReplaceAllString(raw, "_")
+	raw = strings.Trim(raw, "_")
+	return raw
+}
+
+// expandHome expands a leading "~" so a shell-less caller gets the same path.
+func expandHome(path string) string {
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(path, "~"), "/"))
+		}
+	}
+	return path
+}
+
+// writeFileAtomic writes through a temporary file in the same directory, so a
+// failed save never leaves a half-written document behind.
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".info-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(name)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		os.Remove(name)
+		return err
+	}
+	return nil
+}

@@ -88,6 +88,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	if err := validateAliasFlagConflicts(aliasName, server, tokenSpecified); err != nil {
 		return err
 	}
+	activeAliasName = aliasName
 
 	if showSkill {
 		if len(args) > 0 && args[0] != "-h" && args[0] != "--help" {
@@ -184,8 +185,8 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 		return runProject(resolve, rest)
 	case "machine":
 		return runMachine(resolve, rest)
-	case "tools":
-		return runTools(resolve, rest)
+	case "info":
+		return runInfo(resolve, rest)
 	case "qemu":
 		return runQemu(resolve, rest)
 	case "cloudflared":

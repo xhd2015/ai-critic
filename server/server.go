@@ -683,7 +683,7 @@ func RegisterAPI(mux *http.ServeMux) error {
 	// Machine analyse-files API (full HOME scan for remote-agent CLI)
 	servermachineanalyse.RegisterAPI(mux)
 
-	// Tool inventory + machine image API (remote-agent tools collect / os-info)
+	// Info API (remote-agent info tools / os / all)
 	servertoolinfo.RegisterAPI(mux)
 
 	// QEMU guest + guest-cloudflared API (remote-agent qemu / qemu.json)

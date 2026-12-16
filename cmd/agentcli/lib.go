@@ -27,6 +27,10 @@ type Remote struct {
 	// A nil func means "this host has no skill": --show-skill is rejected
 	// instead of silently printing nothing, and it is left out of --help.
 	OnShowSkill func() error
+
+	// DataDir is the host's data directory, used where the CLI saves something
+	// for the current server (`info --save`). Empty means ~/.ai-critic.
+	DataDir string
 }
 
 // ExitError reports the remote process exit code. The remote-agent binary
@@ -48,6 +52,18 @@ func IsExitError(err error) (*ExitError, bool) {
 // seededRemote is process-wide: agentcli keeps profile/config state in
 // package variables, so one process talks to one remote at a time.
 var seededRemote *Remote
+
+// remoteDataDir is the data directory the current host named, if any.
+func remoteDataDir() string {
+	if seededRemote == nil {
+		return ""
+	}
+	return seededRemote.DataDir
+}
+
+// activeAliasName is the --alias the current command connected through: the
+// server's saved documents are named after it when it is set.
+var activeAliasName string
 
 // RunRemote runs the agent CLI against an explicit remote. It never calls
 // os.Exit: a non-zero remote exit code comes back as *ExitError. Output goes
