@@ -576,7 +576,7 @@ func ioLines(info IOInfo) []string {
 			d.ReadMBps, d.WriteMBps, d.AwaitMS, d.UtilPct)
 		lines = append(lines, line)
 	}
-	if cg := info.Cgroup; cg != nil {
+	if cg := info.Cgroup; cg != nil && (cg.ReadBytes > 0 || cg.WriteBytes > 0 || cg.IOs > 0) {
 		lines = append(lines, fmt.Sprintf("cgroup %s read  %s write  %d io",
 			humanBytes(cg.ReadBytes), humanBytes(cg.WriteBytes), cg.IOs))
 	}
