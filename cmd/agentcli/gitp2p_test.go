@@ -250,44 +250,6 @@ func TestSummarise(t *testing.T) {
 	}
 }
 
-// TestPathMappingRoundTrip: a mapped remote path is remembered, so a later run
-// needs neither --remote nor --user for that checkout.
-func TestPathMappingRoundTrip(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("DEVNET_HOME", home)
-
-	local := t.TempDir()
-	if _, ok := lookupMapping(local, ""); ok {
-		t.Fatal("a fresh mapping file must be empty")
-	}
-	saveMapping(pathMapping{Local: local, Remote: "/work/users/u/workspaces/x", User: "u", Origin: "github.com/a/x"})
-	got, ok := lookupMapping(local, "")
-	if !ok {
-		t.Fatal("the mapping was not saved")
-	}
-	if got.Remote != "/work/users/u/workspaces/x" || got.User != "u" {
-		t.Fatalf("mapping = %+v", got)
-	}
-	// A different user does not reuse another user's remote path.
-	if _, ok := lookupMapping(local, "someone-else"); ok {
-		t.Fatal("a mapping for user u must not answer for another user")
-	}
-	// Saving again replaces rather than duplicates.
-	saveMapping(pathMapping{Local: local, Remote: "/work/users/u/workspaces/y", User: "u"})
-	if _, ok := lookupMapping(local, "u"); !ok {
-		t.Fatal("mapping lost after re-save")
-	}
-	f := loadMappings()
-	if len(f.Mappings) != 1 {
-		t.Fatalf("%d mappings, want 1", len(f.Mappings))
-	}
-	if f.Mappings[0].Remote != "/work/users/u/workspaces/y" {
-		t.Fatalf("mapping = %+v", f.Mappings[0])
-	}
-}
-
-// TestPrintInitNamesTheCache: the first sync has to say where the objects came
-// from and what it created.
 func TestPrintInitNamesTheCache(t *testing.T) {
 	var buf bytes.Buffer
 	printInit(&buf, &gitp2p.InitReport{
@@ -402,9 +364,10 @@ func TestResolveRemotePathDefaultsToTheMirroredPath(t *testing.T) {
 	}
 }
 
-// TestResolveRemotePathKeepsARecordedMapping: an explicit target remembered once
-// keeps winning over the derivation (the mapping is the user's decision).
-func TestResolveRemotePathKeepsARecordedMapping(t *testing.T) {
+// TestResolveRemotePathIgnoresPreviousExplicitTarget: an explicit --remote
+// applies to that run only. The next run derives again, so a target cannot
+// silently stick after a one-off experiment.
+func TestResolveRemotePathIgnoresPreviousExplicitTarget(t *testing.T) {
 	t.Setenv("DEVNET_HOME", t.TempDir())
 	local := filepath.Join(t.TempDir(), "repo")
 
@@ -412,18 +375,22 @@ func TestResolveRemotePathKeepsARecordedMapping(t *testing.T) {
 	if err := resolveRemotePath(nil, &first); err != nil {
 		t.Fatal(err)
 	}
+	if first.Remote != "~/ws/custom" || first.RemoteDerived {
+		t.Fatalf("explicit target = %q derived=%v", first.Remote, first.RemoteDerived)
+	}
+
 	second := gitP2PArgs{Action: "sync", Local: local}
 	if err := resolveRemotePath(nil, &second); err != nil {
 		t.Fatal(err)
 	}
-	if second.Remote != "~/ws/custom" {
-		t.Fatalf("remote = %q, want the recorded mapping", second.Remote)
+	if second.Remote != pathfmt.TildeHome(local) {
+		t.Fatalf("remote = %q, want the derived %q", second.Remote, pathfmt.TildeHome(local))
 	}
-	if second.User != "modern-go" {
-		t.Fatalf("user = %q, want the recorded user", second.User)
+	if !second.RemoteDerived {
+		t.Fatal("a derived target must be marked derived")
 	}
-	if second.RemoteDerived {
-		t.Fatal("a recorded mapping is not derived")
+	if second.User != "" {
+		t.Fatalf("user = %q, want no inheritance from a previous run", second.User)
 	}
 }
 
@@ -595,139 +562,6 @@ func writeFile(t *testing.T, dir, name, content string) {
 	}
 }
 
-// TestStaleDerivedMappingIsDerivedAgain: a mapping written by an older rule (the
-// flattened target) must not pin the checkout to it — the loop has to keep
-// working without the user deleting anything. The flattened layout is gone now
-// that nesting is supported, so the mirror is derived again.
-func TestStaleDerivedMappingIsDerivedAgain(t *testing.T) {
-	t.Setenv("DEVNET_HOME", t.TempDir())
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip("no home directory")
-	}
-	// A workspace checkout, whose record was written while nested checkouts were
-	// still pushed to a flattened target.
-	ws := filepath.Join(home, "dsh-ws-migrate")
-	if err := os.MkdirAll(ws, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(ws) })
-	cmdRunGit(t, ws, "init", "-q", ".")
-	cmdRunGit(t, ws, "config", "user.email", "t@example.com")
-	cmdRunGit(t, ws, "config", "user.name", "t")
-	cmdRunGit(t, ws, "config", "core.hooksPath", filepath.Join(ws, ".git", "hooks-disabled"))
-	writeFile(t, ws, "a.txt", "a\n")
-	cmdRunGit(t, ws, "add", "-A")
-	cmdRunGit(t, ws, "commit", "-q", "-m", "init")
-	leaf := initGitRepo(t)
-	if err := os.MkdirAll(filepath.Join(ws, "external"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cmdRunGit(t, ws, "clone", "-q", leaf, filepath.Join(ws, "external", "dep"))
-
-	// The stale entry: a derived (non-explicit) flattened target, exactly what the
-	// older version wrote.
-	stale := "~/gitp2p/Projects+dsh-ws-migrate"
-	saveMapping(pathMapping{Local: ws, Remote: stale, User: "modern-go"})
-
-	parsed := gitP2PArgs{Action: "sync", Local: ws}
-	if err := resolveRemotePathWith(context.Background(), nil, &parsed); err != nil {
-		t.Fatal(err)
-	}
-	want := pathfmt.TildeHome(ws)
-	if parsed.Remote != want {
-		t.Fatalf("remote = %q, want the re-derived mirror %q", parsed.Remote, want)
-	}
-	if parsed.User != "modern-go" {
-		t.Fatalf("user = %q, want the recorded user to survive", parsed.User)
-	}
-	// The refreshed record no longer carries the stale target.
-	m, ok := lookupMapping(ws, "")
-	if !ok || m.Remote != want {
-		t.Fatalf("mapping = %+v, want it rewritten to %q", m, want)
-	}
-	if m.Explicit {
-		t.Fatal("a derived target is not an explicit choice")
-	}
-}
-
-// TestRecordedExplicitTargetIsKept: a --remote the user typed once still wins,
-// even when the derivation would say something else.
-func TestRecordedExplicitTargetIsKept(t *testing.T) {
-	t.Setenv("DEVNET_HOME", t.TempDir())
-	local := initGitRepo(t)
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip("no home directory")
-	}
-	custom := filepath.Join(home, "dsh-custom-target")
-	first := gitP2PArgs{Action: "sync", Local: local, Remote: custom}
-	if err := resolveRemotePathWith(context.Background(), nil, &first); err != nil {
-		t.Fatal(err)
-	}
-	if !first.RemoteExplicit {
-		t.Fatal("--remote on the command line is explicit")
-	}
-	m, ok := lookupMapping(local, "")
-	if !ok || !m.Explicit || m.Remote != custom {
-		t.Fatalf("mapping = %+v, want an explicit record of %q", m, custom)
-	}
-
-	second := gitP2PArgs{Action: "sync", Local: local}
-	if err := resolveRemotePathWith(context.Background(), nil, &second); err != nil {
-		t.Fatal(err)
-	}
-	if second.Remote != custom {
-		t.Fatalf("remote = %q, want the recorded explicit target %q", second.Remote, custom)
-	}
-	if !second.RemoteExplicit {
-		t.Fatal("a recorded explicit target stays explicit")
-	}
-}
-
-// TestRecordedExplicitTargetThatCannotHoldACheckoutIsDerivedAgain: the record is a
-// memory, not a contract — if that directory is occupied, derive as usual.
-func TestRecordedExplicitTargetThatCannotHoldACheckoutIsDerivedAgain(t *testing.T) {
-	t.Setenv("DEVNET_HOME", t.TempDir())
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip("no home directory")
-	}
-	local := filepath.Join(home, "dsh-leaf-explicit")
-	if err := os.MkdirAll(local, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(local) })
-	cmdRunGit(t, local, "init", "-q", ".")
-	cmdRunGit(t, local, "config", "user.email", "t@example.com")
-	cmdRunGit(t, local, "config", "user.name", "t")
-	cmdRunGit(t, local, "config", "core.hooksPath", filepath.Join(local, ".git", "hooks-disabled"))
-	writeFile(t, local, "a.txt", "a\n")
-	cmdRunGit(t, local, "add", "-A")
-	cmdRunGit(t, local, "commit", "-q", "-m", "init")
-
-	occupied := "~/dsh-occupied-target"
-	saveMapping(pathMapping{Local: local, Remote: occupied, User: "modern-go", Explicit: true})
-	probe := &recordingFacts{answer: func(remote string) gitp2p.Facts {
-		if remote == occupied {
-			return gitp2p.Facts{State: gitp2p.StatePathNotEmpty}
-		}
-		return gitp2p.Facts{State: gitp2p.StatePathMissing}
-	}}
-	parsed := gitP2PArgs{Action: "sync", Local: local}
-	if err := resolveRemotePathWith(context.Background(), probe, &parsed); err != nil {
-		t.Fatal(err)
-	}
-	if want := pathfmt.TildeHome(local); parsed.Remote != want {
-		t.Fatalf("remote = %q, want the derived %q", parsed.Remote, want)
-	}
-	if parsed.RemoteExplicit {
-		t.Fatal("a re-derived target is not the user's explicit choice")
-	}
-}
-
-// TestChildrenSummaryAndExit pins the roll-up a fan-out prints and the exit code
-// it produces: an error outranks a conflict, and a conflict outranks success.
 func TestChildrenSummaryAndExit(t *testing.T) {
 	kids := []childSync{
 		{Rel: "external/a", State: "synced", Code: 0},
@@ -791,59 +625,6 @@ func TestFanOutFlagsParse(t *testing.T) {
 	}
 }
 
-// TestRecordedTargetOwnedByAnotherCheckoutIsDerivedAgain: a remembered explicit
-// target that another checkout has since claimed must not make every sync fail —
-// the mapping is a memory, so the target is derived again and the run works.
-func TestRecordedTargetOwnedByAnotherCheckoutIsDerivedAgain(t *testing.T) {
-	t.Setenv("DEVNET_HOME", t.TempDir())
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip("no home directory")
-	}
-	local := filepath.Join(home, "dsh-owned-elsewhere")
-	if err := os.MkdirAll(local, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(local) })
-	cmdRunGit(t, local, "init", "-q", ".")
-	cmdRunGit(t, local, "config", "user.email", "t@example.com")
-	cmdRunGit(t, local, "config", "user.name", "t")
-	cmdRunGit(t, local, "config", "core.hooksPath", filepath.Join(local, ".git", "hooks-disabled"))
-	writeFile(t, local, "a.txt", "a\n")
-	cmdRunGit(t, local, "add", "-A")
-	cmdRunGit(t, local, "commit", "-q", "-m", "init")
-
-	// A recorded explicit target, now owned by a different checkout (this is what
-	// an old experiment leaves behind on a real machine).
-	poisoned := "~/Projects/someone-elses-workspace"
-	saveMapping(pathMapping{Local: local, Remote: poisoned, User: "modern-go", Explicit: true})
-	probe := &recordingFacts{answer: func(remote string) gitp2p.Facts {
-		if remote == poisoned {
-			return gitp2p.Facts{
-				State:   gitp2p.StatePathRepo,
-				Mapping: &gitp2p.Owner{Source: "/Users/xhd2015/other/checkout", Host: "mac-a"},
-			}
-		}
-		return gitp2p.Facts{State: gitp2p.StatePathMissing}
-	}}
-	parsed := gitP2PArgs{Action: "sync", Local: local}
-	if err := resolveRemotePathWith(context.Background(), probe, &parsed); err != nil {
-		t.Fatal(err)
-	}
-	if want := pathfmt.TildeHome(local); parsed.Remote != want {
-		t.Fatalf("remote = %q, want the derived %q", parsed.Remote, want)
-	}
-	if parsed.RemoteExplicit {
-		t.Fatal("a re-derived target is not the user's explicit choice")
-	}
-	// And the record is repaired, so the next run is quiet.
-	if m, ok := lookupMapping(local, ""); !ok || m.Remote != parsed.Remote || m.Explicit {
-		t.Fatalf("mapping = %+v", m)
-	}
-}
-
-// TestSkippedLineNamesExecutables: the executables left out of a snapshot are
-// reported, so a smaller `dirty` count is explained rather than puzzling.
 func TestSkippedLineNamesExecutables(t *testing.T) {
 	var res gitp2p.SyncResult
 	if got := skippedLine(res); got != "" {
@@ -896,5 +677,118 @@ func TestTimingsLineRendersEachStage(t *testing.T) {
 	}
 	if !parsed.Timings {
 		t.Fatal("--timings was not parsed")
+	}
+}
+
+// TestPrintTargetLines: every run says where it goes and as whom, so an agent
+// knows which pod checkout it just synced instead of inferring it.
+func TestPrintTargetLines(t *testing.T) {
+	derived := gitP2PArgs{Remote: "~/seatalk-local-bot/codelens-server", RemoteDerived: true, User: "codelens-dev"}
+	out := captureStdout(t, func() { printTargetLines(derived) })
+	if !strings.Contains(out, "target   ~/seatalk-local-bot/codelens-server   (derived)") {
+		t.Fatalf("derived target line = %q", out)
+	}
+	if !strings.Contains(out, "as       codelens-dev") {
+		t.Fatalf("user line = %q", out)
+	}
+
+	explicit := gitP2PArgs{Remote: "/work/users/u/ws/x"}
+	out = captureStdout(t, func() { printTargetLines(explicit) })
+	if !strings.Contains(out, "(explicit --remote)") {
+		t.Fatalf("explicit target line = %q", out)
+	}
+	if !strings.Contains(out, "as       root (pass --user <name> to use that toolchain)") {
+		t.Fatalf("missing user line must say it runs as root: %q", out)
+	}
+}
+
+// TestPrintConflictHint: a missing path is a first sync; remote edits are
+// somebody's work. The hint says which, and hands back a command to paste.
+func TestPrintConflictHint(t *testing.T) {
+	capture := func(conflict *gitp2p.ConflictError) string {
+		var buf bytes.Buffer
+		old := os.Stderr
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stderr = w
+		printConflictHint(conflict)
+		w.Close()
+		os.Stderr = old
+		if _, err := io.Copy(&buf, r); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+
+	missing := capture(&gitp2p.ConflictError{Kind: "remote-missing"})
+	if !strings.Contains(missing, "first sync creates the path") || !strings.Contains(missing, "--force-match-local") {
+		t.Fatalf("missing hint = %q", missing)
+	}
+	edits := capture(&gitp2p.ConflictError{Kind: "remote-edits"})
+	if !strings.Contains(edits, "replacing discards those edits") || !strings.Contains(edits, "backup branch") {
+		t.Fatalf("edits hint = %q", edits)
+	}
+	if missing == edits {
+		t.Fatal("the two conflicts must not read the same")
+	}
+	other := capture(&gitp2p.ConflictError{Kind: "remote-not-checkout"})
+	if !strings.Contains(other, "nothing on the server was changed") {
+		t.Fatalf("not-checkout hint = %q", other)
+	}
+}
+
+// TestRerunCommand: the hint is the same invocation plus one flag, so it can be
+// copied back without editing.
+func TestRerunCommand(t *testing.T) {
+	got := rerunCommand("--force-match-local")
+	if !strings.HasSuffix(got, " --force-match-local") {
+		t.Fatalf("rerun = %q", got)
+	}
+	if strings.Contains(got, "--force-match-local --force-match-local") {
+		t.Fatalf("rerun = %q", got)
+	}
+}
+
+// TestPrintStateLine: with no failures the line is the plain verdict; with a
+// failed child it says both the main result and that the exit code is non-zero.
+func TestPrintStateLine(t *testing.T) {
+	out := captureStdout(t, func() {
+		printStateLine("already in sync", nil)
+	})
+	if out != "state    already in sync\n" {
+		t.Fatalf("no children: %q", out)
+	}
+	out = captureStdout(t, func() {
+		printStateLine("synced", []childSync{
+			{Rel: "external/a", State: "in sync"},
+			{Rel: "external/b", State: "conflict"},
+		})
+	})
+	if !strings.Contains(out, "main repo synced · 1 of 2 children failed (exit 1)") {
+		t.Fatalf("failed child: %q", out)
+	}
+}
+
+// TestTargetAndConflictsJSON: the machine-readable form names the target source
+// and each blocked path's kind.
+func TestTargetAndConflictsJSON(t *testing.T) {
+	if got := targetOf(gitP2PArgs{Remote: "~/x", RemoteDerived: true}); got.Source != "derived" {
+		t.Fatalf("target = %+v", got)
+	}
+	if got := targetOf(gitP2PArgs{Remote: "/work/x"}); got.Source != "explicit" {
+		t.Fatalf("target = %+v", got)
+	}
+	conflicts := conflictsJSON([]gitp2p.Conflict{
+		{Path: "repos/a.go", Reason: "remote-only-change", Kind: "untracked"},
+		{Path: "b.go", Reason: "both-edited", Kind: "both-edited"},
+	})
+	if len(conflicts) != 2 || conflicts[0].Kind != "untracked" || conflicts[1].Kind != "both-edited" {
+		t.Fatalf("conflicts = %+v", conflicts)
+	}
+	// A conflict without a kind falls back to its internal reason.
+	if got := conflictsJSON([]gitp2p.Conflict{{Path: "c", Reason: "remote-only-change"}}); got[0].Kind != "remote-only-change" {
+		t.Fatalf("fallback kind = %+v", got[0])
 	}
 }

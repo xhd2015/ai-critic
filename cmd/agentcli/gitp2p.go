@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/xhd2015/ai-critic/client"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/gitp2p"
@@ -35,34 +34,41 @@ Actions:
 Options:
   --local DIR   checkout to sync (default: the git toplevel of the current
                 directory; running from a subdirectory prints a notice)
-  --remote PATH checkout on the server. Default: this checkout's own path with
-                $HOME folded to "~", i.e. mirrored under --user's home — so two
+  --remote PATH checkout on the server. Applies to this run only; without it the
+                path is always derived from this checkout's own path with $HOME
+                folded to "~", i.e. mirrored under --user's home — so two
                 checkouts never share a remote directory, and nested checkouts
                 mirror nested (a parent worktree holds its children)
   --user NAME   pod user to run as (default: root, which has no toolchain)
-  --exclude PAT skip this path prefix (repeatable); defaults: .build/ artifacts/
-  --timings     print how long each stage of the run took
-                node_modules/ dist/
   --no-children (sync/status) do not touch the nested checkouts this one contains
+  --exclude PAT skip this path prefix (repeatable); defaults: .build/ artifacts/
+                node_modules/ dist/
+  --timings     print how long each stage of the run took
   --parallel N  (sync) how many nested checkouts sync at once (default 4)
   --verbose     expand each nested checkout's full report
   --force-match-local
                 (sync) overwrite the server checkout even when that discards
-                work only it had; the server backs it up first. Also creates a
-                missing (or empty) server path: the repository is cached under
-                the server's repos dir (matched by remote.origin.url), a git
-                worktree is added from that cache on the same branch, and this
-                machine's uncommitted changes are copied in
+                work only it had; the server backs it up first. On a missing (or
+                empty) server path it is what creates it — nothing is overwritten
+                there: the repository is cached under the server's repos dir
+                (matched by remote.origin.url), a git worktree is added from that
+                cache on the same branch, and this machine's uncommitted changes
+                are copied in
   --dry-run     (sync) print the plan, change nothing
   --max-mb N    (sync) refuse payloads larger than N MiB (default 64)
   --json        machine-readable output (no ANSI)
   -h, --help
 
+Every run prints where it goes and as whom: "target <path> (derived|explicit)"
+and "as <user>".
+
 How it works: the local side is read with plain git; the server reports its
 state as JSON over its own endpoint (/api/gitp2p), and the commits a comparison
 or a sync needs travel the same way, so no port is opened and nothing dials back
 to this machine. The server path is always a worktree: the first sync makes it
-one from a cached clone, later syncs are incremental.
+one from a cached clone, later syncs are incremental. Symlinks travel as
+symlinks, with a relative target (an absolute one names a path that does not
+exist on the other machine); git-ignored files never travel.
 
 A sync never discards work that exists only on the server: it refuses unless the
 server's working tree is untouched, or holds exactly what a previous sync put
@@ -179,10 +185,29 @@ func runGitP2P(resolve func() (*client.Client, error), args []string) error {
 	if err := resolveRemotePath(cli, &parsed); err != nil {
 		return err
 	}
+	if !parsed.JSON {
+		printTargetLines(parsed)
+	}
 	if parsed.Action == "sync" {
 		return runGitP2PSync(cli, parsed)
 	}
 	return runGitP2PStatus(cli, parsed)
+}
+
+// printTargetLines says where this run goes and as whom: a derived path is not
+// obvious from the local directory alone, and an agent needs to know which pod
+// checkout it just synced.
+func printTargetLines(parsed gitP2PArgs) {
+	source := "explicit --remote"
+	if parsed.RemoteDerived {
+		source = "derived"
+	}
+	fmt.Printf("target   %s   (%s)\n", parsed.Remote, source)
+	if parsed.User != "" {
+		fmt.Printf("as       %s\n", parsed.User)
+		return
+	}
+	fmt.Printf("as       root (pass --user <name> to use that toolchain)\n")
 }
 
 func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
@@ -227,6 +252,9 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 			Timings:          timingsOrNil(res, parsed),
 			LocalPath:        parsed.Local,
 			LocalWas:         parsed.LocalWas,
+			Target:           targetOf(parsed),
+			User:             parsed.User,
+			Conflicts:        conflictsJSON(res.Conflicts),
 			RemoteDerived:    parsed.RemoteDerived,
 			Mapping:          res.Remote.Mapping,
 		}, "", "  ")
@@ -285,8 +313,11 @@ type statusJSON struct {
 	EffectiveIgnored []string          `json:"effective_ignored"`
 	LocalPath        string            `json:"local_path"`
 	LocalWas         string            `json:"local_was,omitempty"`
+	Target           infoTarget        `json:"target"`
+	User             string            `json:"user,omitempty"`
 	RemoteDerived    bool              `json:"remote_derived"`
 	Mapping          *gitp2p.Owner     `json:"mapping,omitempty"`
+	Conflicts        []conflictJSON    `json:"conflicts,omitempty"`
 	Children         []childSync       `json:"children,omitempty"`
 	State            gitp2p.State      `json:"state"`
 	Ahead            int               `json:"ahead"`
@@ -419,7 +450,7 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 				printConflicts(res.Conflicts)
 				fmt.Fprintf(os.Stderr, "hint: nothing on the server was changed\n")
 			} else {
-				fmt.Fprintf(os.Stderr, "hint: nothing on the server was changed; re-run with --force-match-local to replace them (the server keeps a backup)\n")
+				printConflictHint(conflict)
 			}
 			return &ExitError{Code: 2}
 		}
@@ -445,6 +476,9 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 			Timings:          timingsOrNil(res, parsed),
 			LocalPath:        parsed.Local,
 			LocalWas:         parsed.LocalWas,
+			Target:           targetOf(parsed),
+			User:             parsed.User,
+			Conflicts:        conflictsJSON(res.Conflicts),
 			RemoteDerived:    parsed.RemoteDerived,
 			Mapping:          mappingOf(res),
 			Children:         children,
@@ -459,7 +493,7 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 	// The stage printer and the streaming upload above have already printed
 	// everything that was known while the sync ran; what is left is the verdict.
 	if res.Noop {
-		fmt.Printf("state    already in sync\n")
+		printStateLine("already in sync", children)
 		printTimings(res, parsed)
 		printChildren(children, parsed)
 		return childrenExit(children)
@@ -473,7 +507,7 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		printChildren(children, parsed)
 		return childrenExit(children)
 	}
-	fmt.Printf("state    synced\n")
+	printStateLine("synced", children)
 	printTimings(res, parsed)
 	printChildren(children, parsed)
 	return childrenExit(children)
@@ -491,6 +525,23 @@ func statusChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
 		}
 	}
 	return kids
+}
+
+// printStateLine reports the main checkout's verdict. When a child failed, the
+// line says both things at once: the checkout itself is in sync and the command
+// still exits non-zero, which is what a caller needs to know.
+func printStateLine(main string, children []childSync) {
+	failed := 0
+	for _, c := range children {
+		if c.State != "synced" && c.State != "in sync" {
+			failed++
+		}
+	}
+	if failed == 0 {
+		fmt.Printf("state    %s\n", main)
+		return
+	}
+	fmt.Printf("state    main repo %s · %d of %d children failed (exit 1)\n", main, failed, len(children))
 }
 
 // childrenSummary is the one-line roll-up of the nested checkouts.
@@ -522,6 +573,9 @@ func printChildren(children []childSync, parsed gitP2PArgs) {
 			continue
 		}
 		fmt.Printf("  %-28s %-11s %s\n", c.Rel, c.State, c.Detail)
+		for _, blocked := range c.Conflicts {
+			fmt.Printf("  %-28s             ← %s (%s)\n", "", blocked.Path, blocked.Kind)
+		}
 		if parsed.Verbose && c.Out != "" {
 			for _, line := range strings.Split(strings.TrimRight(c.Out, "\n"), "\n") {
 				fmt.Printf("    %s\n", line)
@@ -583,8 +637,11 @@ type childSync struct {
 	Detail string `json:"detail,omitempty"` // action and size, or why it failed
 	Code   int    `json:"code"`
 	Ms     int64  `json:"ms,omitempty"`
-	Out    string `json:"-"` // the full report, for --verbose
-	ErrOut string `json:"-"`
+	// Conflicts names the paths that blocked this child, with the child in front
+	// of each, so a reader does not have to guess which checkout a path is in.
+	Conflicts []conflictJSON `json:"conflicts,omitempty"`
+	Out       string         `json:"-"` // the full report, for --verbose
+	ErrOut    string         `json:"-"`
 }
 
 // syncChildren syncs every nested checkout this one contains (up to the scan
@@ -648,6 +705,10 @@ func syncChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
 			case isConflictErr(err):
 				item.State, item.Code = "conflict", 2
 				item.Detail, item.ErrOut = firstLineOf(err.Error()), err.Error()
+				for _, c := range conflictsJSON(res.Conflicts) {
+					c.Child = rel
+					item.Conflicts = append(item.Conflicts, c)
+				}
 			case isMappingErr(err):
 				item.State, item.Code = "conflict", 2
 				item.Detail, item.ErrOut = "remote worktree belongs to another checkout", err.Error()
@@ -785,6 +846,32 @@ func mappedLine(res gitp2p.SyncResult) string {
 	return "other checkout: " + owner.String()
 }
 
+// printConflictHint says what the way out is, by the kind of conflict: a missing
+// path is a first sync (it creates, nothing is overwritten), while remote edits
+// are someone's work and replacing them is a choice.
+func printConflictHint(conflict *gitp2p.ConflictError) {
+	switch conflict.Kind {
+	case "remote-missing":
+		fmt.Fprintf(os.Stderr, "hint: the first sync creates the path as a worktree of the cached repository; nothing is overwritten\n")
+		fmt.Fprintf(os.Stderr, "hint: re-run: %s\n", rerunCommand("--force-match-local"))
+	case "remote-not-checkout":
+		fmt.Fprintf(os.Stderr, "hint: nothing on the server was changed\n")
+	case "remote-edits":
+		fmt.Fprintf(os.Stderr, "hint: replacing discards those edits; the server keeps a backup branch\n")
+		fmt.Fprintf(os.Stderr, "hint: re-run: %s\n", rerunCommand("--force-match-local"))
+	default:
+		fmt.Fprintf(os.Stderr, "hint: nothing on the server was changed\n")
+	}
+}
+
+// rerunCommand rebuilds this invocation with one flag appended, so the hint is
+// something a person can paste back: the same binary, the same options, the one
+// flag that resolves the conflict.
+func rerunCommand(flag string) string {
+	parts := append([]string{filepath.Base(os.Args[0])}, os.Args[1:]...)
+	return strings.TrimSpace(strings.Join(parts, " ") + " " + flag)
+}
+
 // printMappingError renders a claim conflict: who holds the remote worktree, who
 // is asking, and the two ways out.
 func printMappingError(err *gitp2p.MappingError) {
@@ -911,6 +998,44 @@ func backupRecoveryLines(b *gitp2p.Backup) []string {
 }
 
 // syncJSON is the machine-readable sync report.
+// infoTarget is where a run goes, for machine readers: the path and how it was
+// chosen (derived from the local path, or an explicit --remote).
+type infoTarget struct {
+	Path   string `json:"path"`
+	Source string `json:"source"`
+}
+
+// targetOf reports the target and its source.
+func targetOf(parsed gitP2PArgs) infoTarget {
+	if parsed.RemoteDerived {
+		return infoTarget{Path: parsed.Remote, Source: "derived"}
+	}
+	return infoTarget{Path: parsed.Remote, Source: "explicit"}
+}
+
+// conflictJSON is one blocked path, named with the checkout it lives in.
+type conflictJSON struct {
+	Child string `json:"child,omitempty"`
+	Path  string `json:"path"`
+	Kind  string `json:"kind,omitempty"`
+}
+
+// conflictsJSON lists the main checkout's blocked paths, with their kinds.
+func conflictsJSON(conflicts []gitp2p.Conflict) []conflictJSON {
+	if len(conflicts) == 0 {
+		return nil
+	}
+	out := make([]conflictJSON, 0, len(conflicts))
+	for _, c := range conflicts {
+		kind := c.Kind
+		if kind == "" {
+			kind = c.Reason
+		}
+		out = append(out, conflictJSON{Path: c.Path, Kind: kind})
+	}
+	return out
+}
+
 type syncJSON struct {
 	Local            gitp2p.Snapshot   `json:"local"`
 	Remote           gitp2p.Facts      `json:"remote"`
@@ -918,8 +1043,11 @@ type syncJSON struct {
 	EffectiveIgnored []string          `json:"effective_ignored"`
 	LocalPath        string            `json:"local_path"`
 	LocalWas         string            `json:"local_was,omitempty"`
+	Target           infoTarget        `json:"target"`
+	User             string            `json:"user,omitempty"`
 	RemoteDerived    bool              `json:"remote_derived"`
 	Mapping          *gitp2p.Owner     `json:"mapping,omitempty"`
+	Conflicts        []conflictJSON    `json:"conflicts,omitempty"`
 	Children         []childSync       `json:"children,omitempty"`
 	State            gitp2p.State      `json:"state"`
 	Ahead            int               `json:"ahead"`
@@ -1025,18 +1153,6 @@ func excludesWithDefaults(user []string) []string {
 	return out
 }
 
-func mappingFile() string {
-	home := os.Getenv("DEVNET_HOME")
-	if home == "" {
-		userHome, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		home = filepath.Join(userHome, ".devnet")
-	}
-	return filepath.Join(home, "path-mapping.json")
-}
-
 // scratchCacheDir is where the local/remote pair keeps the repository that
 // receives objects this machine does not have. Keeping it between runs means a
 // repeated sync only transfers what is new instead of the whole history.
@@ -1053,90 +1169,6 @@ func scratchCacheDir(local, remote string) string {
 	return filepath.Join(home, "gitp2p-scratch", fmt.Sprintf("%x", sum[:8]))
 }
 
-type pathMapping struct {
-	Local  string `json:"local"`
-	Remote string `json:"remote"`
-	User   string `json:"user,omitempty"`
-	// Explicit marks a target the user chose with --remote. A derived target is
-	// only a cache of a rule: when the rule changes (or the path stops being
-	// usable) it is derived again instead of pinning a stale directory.
-	Explicit  bool   `json:"explicit,omitempty"`
-	Origin    string `json:"origin,omitempty"`
-	UpdatedAt string `json:"updated_at,omitempty"`
-}
-
-type pathMappingFile struct {
-	Version  int           `json:"version"`
-	Mappings []pathMapping `json:"mappings"`
-}
-
-func loadMappings() pathMappingFile {
-	file := mappingFile()
-	out := pathMappingFile{Version: 1}
-	if file == "" {
-		return out
-	}
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return out
-	}
-	if err := json.Unmarshal(b, &out); err != nil {
-		return pathMappingFile{Version: 1}
-	}
-	return out
-}
-
-// lookupMapping finds a recorded remote path for localDir (and user, when given).
-func lookupMapping(localDir, user string) (pathMapping, bool) {
-	localAbs, _ := filepath.Abs(localDir)
-	for _, m := range loadMappings().Mappings {
-		if m.Local != localAbs {
-			continue
-		}
-		if user != "" && m.User != "" && m.User != user {
-			continue
-		}
-		return m, true
-	}
-	return pathMapping{}, false
-}
-
-// saveMapping records (or refreshes) one entry.
-func saveMapping(m pathMapping) {
-	file := mappingFile()
-	if file == "" {
-		return
-	}
-	localAbs, err := filepath.Abs(m.Local)
-	if err == nil {
-		m.Local = localAbs
-	}
-	m.UpdatedAt = time.Now().Format(time.RFC3339)
-
-	current := loadMappings()
-	replaced := false
-	for i := range current.Mappings {
-		if current.Mappings[i].Local == m.Local {
-			current.Mappings[i] = m
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		current.Mappings = append(current.Mappings, m)
-	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return
-	}
-	if b, err := json.MarshalIndent(current, "", "  "); err == nil {
-		_ = os.WriteFile(file, append(b, '\n'), 0o644)
-	}
-}
-
-// resolveLocalPath turns --local into the checkout it means: the git toplevel.
-// One checkout per worktree is what keeps two agents apart, and the toplevel is
-// also the key the path mapping is stored under, so running from a subdirectory
-// has to resolve to the same thing as running from the root.
 func resolveLocalPath(parsed *gitP2PArgs) error {
 	given := parsed.Local
 	if given == "" {
@@ -1177,6 +1209,11 @@ func samePath(a, b string) bool {
 // this checkout's own path: "~" stands for the target user's home, so a local
 // $HOME/Projects/x becomes <user home>/Projects/x. Two checkouts therefore get
 // two remote directories instead of sharing one.
+//
+// There is no memory of a previous --remote: the derivation is deterministic, so
+// the same checkout always lands on the same path. What keeps two checkouts off
+// one path is the ownership record on the server (see MappingError), not a local
+// note.
 func resolveRemotePath(cli *client.Client, parsed *gitP2PArgs) error {
 	var probe gitp2p.FactsProvider
 	if cli != nil {
@@ -1186,93 +1223,14 @@ func resolveRemotePath(cli *client.Client, parsed *gitP2PArgs) error {
 }
 
 // resolveRemotePathWith derives the target without a client, so the rules stay
-// testable: probe answers whether a path can hold a checkout.
-func resolveRemotePathWith(ctx context.Context, probe gitp2p.FactsProvider, parsed *gitP2PArgs) error {
-	mapping, hasMapping := lookupMapping(parsed.Local, parsed.User)
-	if hasMapping && parsed.User == "" {
-		parsed.User = mapping.User
+// testable.
+func resolveRemotePathWith(_ context.Context, _ gitp2p.FactsProvider, parsed *gitP2PArgs) error {
+	if parsed.Remote == "" {
+		parsed.Remote = pathfmt.TildeHome(parsed.Local)
+		parsed.RemoteDerived = true
 	}
-	usable := func(remote string) bool {
-		return probe == nil || remoteUsable(ctx, probe, remote, parsed)
-	}
-
-	explicit := parsed.Remote != ""
-	switch {
-	case explicit:
-		// The command line is the contract: use it and remember it.
-	case hasMapping && mapping.Explicit && usable(mapping.Remote):
-		parsed.Remote = mapping.Remote
-		explicit = true
-	case hasMapping && mapping.Explicit:
-		fmt.Fprintf(os.Stderr, "notice: recorded target %s cannot be used (not a checkout, or owned by another one); deriving instead\n", mapping.Remote)
-		why := deriveRemoteTarget(ctx, probe, parsed)
-		announceTarget(mapping.Remote, parsed.Remote, why)
-	default:
-		// No usable recorded choice. A mapping written by an older version holds a
-		// derived path that the rules may no longer produce; derive again and say
-		// so, rather than failing on a directory that was never the user's choice.
-		why := deriveRemoteTarget(ctx, probe, parsed)
-		if hasMapping && mapping.Remote != "" && mapping.Remote != parsed.Remote {
-			fmt.Fprintf(os.Stderr, "notice: recorded target %s was derived by an older rule; now using %s\n",
-				mapping.Remote, parsed.Remote)
-		} else {
-			announceTarget(mapping.Remote, parsed.Remote, why)
-		}
-	}
-	parsed.RemoteExplicit = explicit
-
-	if parsed.Action == "sync" && !parsed.DryRun {
-		saveMapping(pathMapping{
-			Local: parsed.Local, Remote: parsed.Remote, User: parsed.User,
-			Explicit: explicit, Origin: localOrigin(parsed.Local),
-		})
-	}
+	parsed.RemoteExplicit = !parsed.RemoteDerived
 	return nil
-}
-
-// deriveRemoteTarget picks the mirror of the checkout's own path. Nesting is
-// supported (a workspace checkout holds its dependencies' checkouts), so the
-// shape of the tree does not change the rule.
-func deriveRemoteTarget(ctx context.Context, probe gitp2p.FactsProvider, parsed *gitP2PArgs) string {
-	parsed.Remote = pathfmt.TildeHome(parsed.Local)
-	parsed.RemoteDerived = true
-	return ""
-}
-
-// announceTarget prints a notice only when the target is not what was recorded:
-// a steady-state run stays quiet.
-func announceTarget(recorded, chosen, why string) {
-	if why == "" || recorded == chosen {
-		return
-	}
-	fmt.Fprintf(os.Stderr, "notice: %s; using %s\n", why, chosen)
-}
-
-// remoteUsable reports whether a recorded target can still be used by this
-// checkout: it has to be able to hold a checkout, and if it already belongs to
-// another checkout that record is stale — the mapping is a memory, not a
-// contract, so the target is derived again instead of failing on every run.
-func remoteUsable(ctx context.Context, facts gitp2p.FactsProvider, remote string, parsed *gitP2PArgs) bool {
-	f, err := facts.Facts(ctx, remote, gitp2p.FactsRequest{Mode: gitp2p.IgnoreUnion, User: parsed.User})
-	if err != nil {
-		return true // let the verb report the real failure
-	}
-	if f.State == gitp2p.StatePathNotEmpty {
-		return false
-	}
-	if f.Mapping != nil && !f.Mapping.Matches(parsed.Local, hostname()) {
-		return false
-	}
-	return true
-}
-
-// localOrigin reads the local remote.origin.url ("" when there is none).
-func localOrigin(dir string) string {
-	out, err := exec.Command("git", "-C", dir, "config", "--get", "remote.origin.url").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
 }
 
 // hostname identifies this machine in the worktree's ownership record, so the
