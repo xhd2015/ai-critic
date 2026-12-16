@@ -157,6 +157,38 @@ func TestSampleLiveRefusesWithoutProcStat(t *testing.T) {
 	}
 }
 
+// TestProcCounts: the runnable and blocked counts come from /proc/stat, not from
+// loadavg's "running/total" field.
+func TestProcCounts(t *testing.T) {
+	data := "cpu 1 2 3 4 5 6 7 8 9 10\nprocs_running 5\nprocs_blocked 2\n"
+	running, blocked := procCounts(data)
+	if running != 5 || blocked != 2 {
+		t.Fatalf("running/blocked = %d/%d", running, blocked)
+	}
+}
+
+// TestTrimDeviceMounts: a pod mounts twenty config files from the same disk, so
+// the io line names only the mounts the disk section already showed.
+func TestTrimDeviceMounts(t *testing.T) {
+	info := IOInfo{Devices: []DeviceIO{{Name: "sda", Mounts: []string{
+		"/data/lock", "/etc/hosts", "/etc/hostname", "/var/lib/lxcfs",
+	}}}}
+	trimDeviceMounts(&info, []DiskInfo{{Mount: "/"}})
+	if len(info.Devices[0].Mounts) != 3 {
+		t.Fatalf("mounts = %v, want two plus a +N marker", info.Devices[0].Mounts)
+	}
+	if info.Devices[0].Mounts[2] != "+2 more" {
+		t.Fatalf("mounts = %v", info.Devices[0].Mounts)
+	}
+	reported := IOInfo{Devices: []DeviceIO{{Name: "sdb", Mounts: []string{
+		"/data/lock", "/var/lib/lxcfs", "/etc/hosts",
+	}}}}
+	trimDeviceMounts(&reported, []DiskInfo{{Mount: "/var/lib/lxcfs"}})
+	if len(reported.Devices[0].Mounts) != 1 || reported.Devices[0].Mounts[0] != "/var/lib/lxcfs" {
+		t.Fatalf("a reported mount must be kept alone: %v", reported.Devices[0].Mounts)
+	}
+}
+
 // TestMemUsageLineAndDetails: the text form names the container budget, which is
 // the number that actually stops a build.
 func TestMemUsageLineAndDetails(t *testing.T) {

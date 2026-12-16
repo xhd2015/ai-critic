@@ -143,7 +143,7 @@ func OSInfoStream(pw *progress.Writer, opts OSInfoOptions) error {
 	}
 
 	doc.CPU = collectCPUStatic()
-	if err := emit(pw, "cpu", "%s  ×%d (%d core × %d socket)%s",
+	if err := emit(pw, "cpu", "%s  ×%d thread(s), %d core × %d socket%s",
 		firstNonEmpty(doc.CPU.Model, "unknown cpu"), doc.CPU.Threads, doc.CPU.Cores, doc.CPU.Sockets,
 		mhzSuffix(doc.CPU.MaxMHz)); err != nil {
 		return err
@@ -201,8 +201,8 @@ func OSInfoStream(pw *progress.Writer, opts OSInfoOptions) error {
 	// --- live sections: one sampling window (or more) -----------------------
 	if interval <= 0 {
 		doc.Collector.DurationMS = time.Since(start).Milliseconds()
-		if err := emit(pw, "state", "collected %d section(s) in %s  (live metrics skipped: --interval 0)",
-			staticSections, durationText(time.Since(start))); err != nil {
+		if err := emit(pw, "state", "collected in %s  (live metrics skipped: --interval 0)",
+			durationText(time.Since(start))); err != nil {
 			return err
 		}
 		return pw.EmitDone(map[string]any{"document": doc})
@@ -217,6 +217,7 @@ func OSInfoStream(pw *progress.Writer, opts OSInfoOptions) error {
 		doc.CPU.Usage = live.CPU
 		doc.Memory.Usage = live.Memory
 		doc.IO = live.IO
+		trimDeviceMounts(&doc.IO, doc.Disk)
 		doc.Time = live.Time
 
 		if err := emit(pw, "cpu-use", "%s", cpuUsageLine(doc.CPU.Usage)); err != nil {
@@ -239,15 +240,36 @@ func OSInfoStream(pw *progress.Writer, opts OSInfoOptions) error {
 	}
 
 	doc.Collector.DurationMS = time.Since(start).Milliseconds()
-	if err := emit(pw, "state", "collected %d section(s) in %s",
-		staticSections+3, durationText(time.Since(start))); err != nil {
+	if err := emit(pw, "state", "collected in %s", durationText(time.Since(start))); err != nil {
 		return err
 	}
 	return pw.EmitDone(map[string]any{"document": doc})
 }
 
-// staticSections is how many sections a static-only run prints.
-const staticSections = 12
+// trimDeviceMounts keeps the mounts a reader cares about: the ones reported in
+// the disk section, or the first two when a device backs nothing else (a pod
+// mounts twenty config files from the same disk, which is noise here).
+func trimDeviceMounts(info *IOInfo, disks []DiskInfo) {
+	reported := map[string]bool{}
+	for _, d := range disks {
+		reported[d.Mount] = true
+	}
+	for i := range info.Devices {
+		var kept []string
+		for _, mount := range info.Devices[i].Mounts {
+			if reported[mount] {
+				kept = append(kept, mount)
+			}
+		}
+		if len(kept) == 0 && len(info.Devices[i].Mounts) > 0 {
+			kept = info.Devices[i].Mounts
+			if len(kept) > 2 {
+				kept = append(kept[:2], fmt.Sprintf("+%d more", len(info.Devices[i].Mounts)-2))
+			}
+		}
+		info.Devices[i].Mounts = kept
+	}
+}
 
 // hostFacts is the machine context the tool inventory prints at the top.
 func hostFacts(ctx context.Context) CollectHost {

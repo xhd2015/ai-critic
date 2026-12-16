@@ -133,6 +133,23 @@ func parseProcStat(data string) map[string]cpuTimes {
 	return out
 }
 
+// procCounts reads the runnable and blocked process counts /proc/stat reports.
+func procCounts(data string) (running, blocked int) {
+	for _, line := range strings.Split(data, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		switch fields[0] {
+		case "procs_running":
+			running, _ = strconv.Atoi(fields[1])
+		case "procs_blocked":
+			blocked, _ = strconv.Atoi(fields[1])
+		}
+	}
+	return running, blocked
+}
+
 // parseDiskstats reads the per-device counters.
 func parseDiskstats(data string) map[string]diskCounters {
 	out := map[string]diskCounters{}
@@ -303,10 +320,12 @@ func cpuUsageFrom(first, second samplePoint, elapsedS float64) *CPUUsage {
 		}
 	}
 
-	if load1, load5, load15, running, blocked, ok := parseLoadavg(readTrimmed("/proc/loadavg")); ok {
+	if load1, load5, load15, _, _, ok := parseLoadavg(readTrimmed("/proc/loadavg")); ok {
 		usage.Load["1"], usage.Load["5"], usage.Load["15"] = load1, load5, load15
-		usage.Running, usage.Blocked = running, blocked
 	}
+	// /proc/stat names the counts; loadavg's fourth field is running/total, whose
+	// difference is "not running", not "blocked".
+	usage.Running, usage.Blocked = procCounts(readFileString("/proc/stat"))
 
 	cg := cgroupCPUUsage(first, second, elapsedS)
 	usage.Cgroup = cg
@@ -438,7 +457,7 @@ func ioFromMounts(first, second samplePoint, elapsedS float64, mountsByDevice ma
 		}
 		info.Devices = append(info.Devices, device)
 	}
-	if second.cgroup.readBytes > 0 || second.cgroup.writeBytes > 0 {
+	if second.cgroup.readBytes > 0 || second.cgroup.writeBytes > 0 || second.cgroup.ios > 0 {
 		info.Cgroup = &CgroupIOUsage{
 			ReadBytes:  second.cgroup.readBytes - first.cgroup.readBytes,
 			WriteBytes: second.cgroup.writeBytes - first.cgroup.writeBytes,
