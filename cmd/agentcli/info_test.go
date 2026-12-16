@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xhd2015/ai-critic/client"
 	lessflags "github.com/xhd2015/less-flags"
@@ -290,5 +291,143 @@ func TestPrintJSONValue(t *testing.T) {
 	}
 	if doc["kind"] != "info" {
 		t.Fatalf("doc = %+v", doc)
+	}
+}
+
+// TestInfoBackupFileName: a backup is a timestamped copy, so two runs never
+// overwrite each other.
+func TestInfoBackupFileName(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	activeAliasName = ""
+	t.Cleanup(func() { activeAliasName = "" })
+
+	dir, base, err := infoBackupDir(nil, "info.json", "http://10.91.230.199:23712")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDir := filepath.Join(home, ".ai-critic", "servers", "10.91.230.199_23712")
+	if dir != wantDir || base != "info" {
+		t.Fatalf("dir/base = %s / %s", dir, base)
+	}
+
+	stamp := time.Date(2026, 12, 16, 22, 10, 3, 0, time.Local)
+	name := base + "-" + stamp.Format("2006-01-02-15-04-05") + ".json"
+	if name != "info-2026-12-16-22-10-03.json" {
+		t.Fatalf("name = %s", name)
+	}
+	if _, base, err = infoBackupDir(nil, "info.tools.json", "http://h:1"); err != nil {
+		t.Fatal(err)
+	}
+	if base != "info.tools" {
+		t.Fatalf("part base = %s", base)
+	}
+
+	// An explicit directory wins over the per-server one.
+	custom := t.TempDir()
+	if dir, _, err = infoBackupDir([]string{custom}, "info.json", "http://h:1"); err != nil {
+		t.Fatal(err)
+	}
+	if dir != custom {
+		t.Fatalf("dir = %s", dir)
+	}
+	if _, _, err = infoBackupDir([]string{"/a", "/b"}, "info.json", "http://h:1"); err == nil {
+		t.Fatal("two directories were accepted")
+	}
+}
+
+// TestPruneInfoBackups: only our own timestamped files age out; the fixed
+// --save file and anything else in the directory is left alone.
+func TestPruneInfoBackups(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 16, 22, 0, 0, 0, time.Local)
+	write := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("info-2026-12-16-21-00-00.json") // fresh
+	write("info.tools-2026-12-15-22-00-00.json")
+	write("info-2026-12-08-22-00-00.json") // 8 days old: pruned
+	write("info-2026-12-09-22-00-00.json") // 7 days old: kept (boundary)
+	write("info.json")                     // --save's file, never pruned
+	write("info.repos.json")
+	write("notes.txt")
+	write("info-x.json") // not our pattern
+
+	kept, pruned, err := pruneInfoBackups(dir, 7*24*time.Hour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pruned != 1 {
+		t.Fatalf("pruned = %d, want the one file older than 7 days", pruned)
+	}
+	if kept != 3 {
+		t.Fatalf("kept = %d, want the three remaining backups", kept)
+	}
+	for _, name := range []string{
+		"info-2026-12-16-21-00-00.json", "info.tools-2026-12-15-22-00-00.json",
+		"info-2026-12-09-22-00-00.json", "info.json", "info.repos.json", "notes.txt", "info-x.json",
+	} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("%s was removed", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "info-2026-12-08-22-00-00.json")); err == nil {
+		t.Fatal("the 8 day old backup survived")
+	}
+
+	// A shorter retention keeps less; a missing directory is not an error.
+	if _, pruned, err = pruneInfoBackups(dir, 12*time.Hour, now); err != nil {
+		t.Fatal(err)
+	}
+	if pruned == 0 {
+		t.Fatal("--keep 12h pruned nothing")
+	}
+	if kept, pruned, err = pruneInfoBackups(filepath.Join(dir, "nope"), time.Hour, now); err != nil || kept != 0 || pruned != 0 {
+		t.Fatalf("missing dir: kept=%d pruned=%d err=%v", kept, pruned, err)
+	}
+}
+
+// TestInfoKeepDuration: --keep only means something with --backup.
+func TestInfoKeepDuration(t *testing.T) {
+	if d, err := infoKeepDuration("", true); err != nil || d != infoDefaultKeep {
+		t.Fatalf("default keep = %v, %v", d, err)
+	}
+	if d, err := infoKeepDuration("30d", true); err != nil || d != 30*24*time.Hour {
+		t.Fatalf("keep 30d = %v, %v", d, err)
+	}
+	if _, err := infoKeepDuration("soon", true); err == nil {
+		t.Fatal("a nonsense retention was accepted")
+	}
+	if _, err := infoKeepDuration("", false); err != nil {
+		t.Fatalf("no --keep, no --backup: %v", err)
+	}
+	if d, err := infoKeepDuration("12h", true); err != nil || d != 12*time.Hour {
+		t.Fatalf("keep 12h = %v, %v", d, err)
+	}
+	if _, err := infoKeepDuration("12h", false); err == nil {
+		t.Fatal("--keep without --backup was accepted")
+	}
+	if _, err := infoKeepDuration("0s", true); err == nil {
+		t.Fatal("a zero retention was accepted")
+	}
+}
+
+// TestInfoSaveAndBackupConflict: one destination per run.
+func TestInfoSaveAndBackupConflict(t *testing.T) {
+	save := []string{}
+	backup := []string{}
+	req := infoRequest{
+		path: "/x", json: true, saveName: "info.json",
+		save: &save, backup: &backup,
+	}
+	err := runInfoCommand(func() (*client.Client, error) {
+		t.Fatal("the conflict must be refused before resolving a server")
+		return nil, nil
+	}, req)
+	if err == nil || !strings.Contains(err.Error(), "cannot be used together") {
+		t.Fatalf("err = %v", err)
 	}
 }

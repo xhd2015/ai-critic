@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,6 +55,8 @@ Options:
   --user NAME      inventory this user (repeatable)
   --json           print one JSON document instead of streamed lines
   --save [PATH]    write the document under the data dir (implies --json)
+  --backup [DIR]   write a timestamped copy and keep the last 7 days
+  --keep DUR       retention for --backup (default 168h)
   -h, --help       Show this help message.
 
 Exit status: 0 when the inventory was collected (a missing tool is data), 1 on an
@@ -73,6 +76,8 @@ Options:
   --samples N      average over N windows (default 1)
   --json           print one JSON document instead of streamed lines
   --save [PATH]    write the document under the data dir (implies --json)
+  --backup [DIR]   write a timestamped copy and keep the last 7 days
+  --keep DUR       retention for --backup (default 168h)
   -h, --help       Show this help message.
 `
 
@@ -85,6 +90,8 @@ directory is gone is shown as stale.
 Options:
   --json           print one JSON document instead of a streamed tree
   --save [PATH]    write the document under the data dir (implies --json)
+  --backup [DIR]   write a timestamped copy and keep the last 7 days
+  --keep DUR       retention for --backup (default 168h)
   -h, --help       Show this help message.
 `
 
@@ -97,6 +104,8 @@ others).
 Options:
   --json           print one JSON document instead of a streamed tree
   --save [PATH]    write the document under the data dir (implies --json)
+  --backup [DIR]   write a timestamped copy and keep the last 7 days
+  --keep DUR       retention for --backup (default 168h)
   -h, --help       Show this help message.
 `
 
@@ -113,6 +122,8 @@ Options:
   --user NAME      inventory this user's tools (repeatable)
   --json           print one JSON document instead of streamed lines
   --save [PATH]    write the document under the data dir (implies --json)
+  --backup [DIR]   write a timestamped copy and keep the last 7 days
+  --keep DUR       retention for --backup (default 168h)
   -h, --help       Show this help message.
 
 The saved file is <data dir>/servers/<server-id>/info.json, where the server id
@@ -154,12 +165,15 @@ func runInfo(resolve func() (*client.Client, error), args []string) error {
 func runInfoTools(resolve func() (*client.Client, error), args []string) error {
 	var allUsers, jsonOut bool
 	var users []string
-	var save *[]string
+	var save, backup *[]string
+	var keep string
 	args, err := lessflags.
 		Bool("--json", &jsonOut).
 		Bool("--all-users", &allUsers).
 		StringSlice("--user", &users).
 		Varargs("--save", &save).
+		Varargs("--backup", &backup).
+		String("--keep", &keep).
 		HelpFunc("-h,--help", func() { fmt.Print(infoToolsHelp) }).
 		HelpNoExit().
 		Parse(args)
@@ -178,7 +192,7 @@ func runInfoTools(resolve func() (*client.Client, error), args []string) error {
 	}
 	return runInfoCommand(resolve, infoRequest{
 		path: "/api/remote-agent/info/tools/stream", body: body,
-		json: jsonOut, save: save, saveName: "info.tools.json",
+		json: jsonOut, save: save, backup: backup, keep: keep, saveName: "info.tools.json",
 	})
 }
 
@@ -187,12 +201,15 @@ func runInfoOS(resolve func() (*client.Client, error), args []string) error {
 	var interval string
 	var samples int
 	var jsonOut bool
-	var save *[]string
+	var save, backup *[]string
+	var keep string
 	args, err := lessflags.
 		Bool("--json", &jsonOut).
 		String("--interval", &interval).
 		Int("--samples", &samples).
 		Varargs("--save", &save).
+		Varargs("--backup", &backup).
+		String("--keep", &keep).
 		HelpFunc("-h,--help", func() { fmt.Print(infoOSHelp) }).
 		HelpNoExit().
 		Parse(args)
@@ -215,7 +232,7 @@ func runInfoOS(resolve func() (*client.Client, error), args []string) error {
 	}
 	return runInfoCommand(resolve, infoRequest{
 		path: "/api/remote-agent/info/os/stream", body: body,
-		json: jsonOut, save: save, saveName: "info.os.json",
+		json: jsonOut, save: save, backup: backup, keep: keep, saveName: "info.os.json",
 	})
 }
 
@@ -237,7 +254,8 @@ func runInfoWorktrees(resolve func() (*client.Client, error), args []string) err
 // nothing else.
 func runInfoList(resolve func() (*client.Client, error), args []string, req infoRequest) error {
 	var jsonOut bool
-	var save *[]string
+	var save, backup *[]string
+	var keep string
 	help := func() { fmt.Print(infoReposHelp) }
 	if req.saveName == "info.worktrees.json" {
 		help = func() { fmt.Print(infoWorktreesHelp) }
@@ -245,6 +263,8 @@ func runInfoList(resolve func() (*client.Client, error), args []string, req info
 	args, err := lessflags.
 		Bool("--json", &jsonOut).
 		Varargs("--save", &save).
+		Varargs("--backup", &backup).
+		String("--keep", &keep).
 		HelpFunc("-h,--help", help).
 		HelpNoExit().
 		Parse(args)
@@ -258,7 +278,7 @@ func runInfoList(resolve func() (*client.Client, error), args []string, req info
 		return fmt.Errorf("info %s takes no positional arguments, got %v",
 			strings.TrimSuffix(strings.TrimPrefix(req.saveName, "info."), ".json"), args)
 	}
-	req.json, req.save = jsonOut, save
+	req.json, req.save, req.backup, req.keep = jsonOut, save, backup, keep
 	return runInfoCommand(resolve, req)
 }
 
@@ -268,7 +288,8 @@ func runInfoAll(resolve func() (*client.Client, error), args []string) error {
 	var samples int
 	var allUsers, jsonOut bool
 	var users []string
-	var save *[]string
+	var save, backup *[]string
+	var keep string
 	args, err := lessflags.
 		Bool("--json", &jsonOut).
 		String("--interval", &interval).
@@ -276,6 +297,8 @@ func runInfoAll(resolve func() (*client.Client, error), args []string) error {
 		Bool("--all-users", &allUsers).
 		StringSlice("--user", &users).
 		Varargs("--save", &save).
+		Varargs("--backup", &backup).
+		String("--keep", &keep).
 		HelpFunc("-h,--help", func() { fmt.Print(infoAllHelp) }).
 		HelpNoExit().
 		Parse(args)
@@ -301,7 +324,7 @@ func runInfoAll(resolve func() (*client.Client, error), args []string) error {
 	}
 	return runInfoCommand(resolve, infoRequest{
 		path: "/api/remote-agent/info/all/stream", body: body,
-		json: jsonOut, save: save, saveName: "info.json",
+		json: jsonOut, save: save, backup: backup, keep: keep, saveName: "info.json",
 	})
 }
 
@@ -322,59 +345,144 @@ func infoIntervalMS(interval string) (int, error) {
 	return int(parsed.Milliseconds()), nil
 }
 
+// parseInfoKeep reads a retention: a Go duration, or a day count like "30d"
+// (Go has no day unit, and "7 days" is how people say it).
+func parseInfoKeep(raw string) (time.Duration, error) {
+	if days, ok := strings.CutSuffix(raw, "d"); ok {
+		count, err := strconv.Atoi(days)
+		if err != nil || count <= 0 {
+			return 0, fmt.Errorf("--keep %q: want days like 30d or a duration like 168h", raw)
+		}
+		return time.Duration(count) * 24 * time.Hour, nil
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("--keep %q: want days like 30d or a duration like 168h", raw)
+	}
+	return parsed, nil
+}
+
 // infoRequest is one info subcommand: where to ask, and where to put the answer.
 type infoRequest struct {
 	path     string
 	body     map[string]any
 	json     bool
 	save     *[]string // nil when --save was not given
+	backup   *[]string // nil when --backup was not given
+	keep     string    // --keep, only meaningful with --backup
 	saveName string
+}
+
+// infoDefaultKeep is how long a --backup keeps files when --keep is not given.
+const infoDefaultKeep = 7 * 24 * time.Hour
+
+// infoNow is the clock the backup names and the retention use; a variable so a
+// test can pin it.
+var infoNow = time.Now
+
+// infoKeepDuration resolves --keep: only valid with --backup, and only forward.
+func infoKeepDuration(keep string, backup bool) (time.Duration, error) {
+	if keep == "" {
+		if backup {
+			return infoDefaultKeep, nil
+		}
+		return 0, nil
+	}
+	if !backup {
+		return 0, fmt.Errorf("--keep only applies to --backup")
+	}
+	parsed, err := parseInfoKeep(keep)
+	if err != nil {
+		return 0, err
+	}
+	if parsed <= 0 {
+		return 0, fmt.Errorf("--keep must be positive (got %q)", keep)
+	}
+	return parsed, nil
 }
 
 // runInfoCommand runs one info command: stream the lines, print the document, or
 // save it. Saving needs the resolved server first, because the default location
 // is per server.
 func runInfoCommand(resolve func() (*client.Client, error), req infoRequest) error {
-	saveMode := req.save != nil
+	if req.save != nil && req.backup != nil {
+		return fmt.Errorf("--save and --backup cannot be used together")
+	}
+	backup := req.backup != nil
+	save := req.save != nil
+	writeMode := save || backup
+
+	keep, err := infoKeepDuration(req.keep, backup)
+	if err != nil {
+		return err
+	}
+
 	var savePath string
+	var backupDir, backupBase string
 	getClient := func() (*client.Client, error) {
 		c, err := resolve()
 		if err != nil {
 			return nil, err
 		}
-		if saveMode {
+		switch {
+		case save:
 			path, err := infoSavePath(infoSavePaths(req.save), req.saveName, c.Server)
 			if err != nil {
 				return nil, err
 			}
 			savePath = path
+		case backup:
+			dir, base, err := infoBackupDir(infoSavePaths(req.backup), req.saveName, c.Server)
+			if err != nil {
+				return nil, err
+			}
+			backupDir, backupBase = dir, base
 		}
 		return c, nil
 	}
 
 	spec := streamcmd.Spec{Method: http.MethodPost, Path: req.path, Body: req.body}
-	if !saveMode && !req.json {
+	if !writeMode && !req.json {
 		// Streaming text: print each finished line as it arrives.
 		spec.Printer = streamcmd.Printer{Log: printInfoLine}
 		return streamcmd.Run(getClient, spec)
 	}
 	spec.After = func(done map[string]any) error {
 		doc := infoDocument(done)
-		if !saveMode {
+		if !writeMode {
 			return printJSONValue(doc)
 		}
 		encoded, err := json.MarshalIndent(doc, "", "  ")
 		if err != nil {
 			return err
 		}
-		if err := writeFileAtomic(savePath, append(encoded, '\n')); err != nil {
-			return fmt.Errorf("save %s: %w", savePath, err)
+		if save {
+			if err := writeFileAtomic(savePath, append(encoded, '\n')); err != nil {
+				return fmt.Errorf("save %s: %w", savePath, err)
+			}
+			if req.json {
+				fmt.Println(string(encoded))
+				return nil
+			}
+			fmt.Printf("%-9s %s\n", "saved", savePath)
+			return nil
+		}
+
+		// --backup: one timestamped file per run, then drop what aged out.
+		now := infoNow()
+		path := filepath.Join(backupDir, backupBase+"-"+now.Format("2006-01-02-15-04-05")+".json")
+		if err := writeFileAtomic(path, append(encoded, '\n')); err != nil {
+			return fmt.Errorf("backup %s: %w", path, err)
+		}
+		kept, pruned, err := pruneInfoBackups(backupDir, keep, now)
+		if err != nil {
+			return fmt.Errorf("prune %s: %w", backupDir, err)
 		}
 		if req.json {
 			fmt.Println(string(encoded))
 			return nil
 		}
-		fmt.Printf("%-9s %s\n", "saved", savePath)
+		fmt.Printf("%-9s %s  (kept %d, pruned %d)\n", "backup", path, kept, pruned)
 		return nil
 	}
 	return streamcmd.Run(getClient, spec)
@@ -456,6 +564,71 @@ func infoSavePath(args []string, name, server string) (string, error) {
 		return "", fmt.Errorf("--save: cannot derive a server id from %q", server)
 	}
 	return filepath.Join(dataDir, "servers", id, name), nil
+}
+
+// infoBackupDir resolves where --backup writes: the directory given, or the same
+// per-server directory --save uses. The file name gains a timestamp, so a backup
+// never overwrites the previous one.
+func infoBackupDir(args []string, name, server string) (dir, base string, err error) {
+	if len(args) > 1 {
+		return "", "", fmt.Errorf("--backup takes at most one directory (got %d)", len(args))
+	}
+	base = strings.TrimSuffix(name, ".json")
+	if len(args) == 1 {
+		return expandHome(args[0]), base, nil
+	}
+	dataDir := infoDataDir()
+	if dataDir == "" {
+		return "", "", fmt.Errorf("--backup: cannot resolve the data directory (set HOME)")
+	}
+	id := infoServerID(server)
+	if id == "" {
+		return "", "", fmt.Errorf("--backup: cannot derive a server id from %q", server)
+	}
+	return filepath.Join(dataDir, "servers", id), base, nil
+}
+
+// infoBackupFile matches the names --backup writes: a base, a timestamp and .json.
+// Everything else in the directory belongs to someone else and is never pruned.
+var infoBackupFile = regexp.MustCompile(`^info(\.[a-z]+)?-(\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2})\.json$`)
+
+// pruneInfoBackups deletes the backup files in dir older than keep, and reports
+// how many backups remain and how many were removed. A file whose name carries an
+// unparsable timestamp falls back to its modification time.
+func pruneInfoBackups(dir string, keep time.Duration, now time.Time) (kept, pruned int, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, 0, nil
+		}
+		return 0, 0, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		match := infoBackupFile.FindStringSubmatch(entry.Name())
+		if match == nil {
+			continue
+		}
+		when, parseErr := time.ParseInLocation("2006-01-02-15-04-05", match[2], now.Location())
+		if parseErr != nil {
+			info, statErr := entry.Info()
+			if statErr != nil {
+				continue
+			}
+			when = info.ModTime()
+		}
+		if now.Sub(when) > keep {
+			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+				return kept, pruned, err
+			}
+			pruned++
+			continue
+		}
+		kept++
+	}
+	return kept, pruned, nil
 }
 
 // infoServerID names the directory a server's saved documents live in: the alias
