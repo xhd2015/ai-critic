@@ -163,3 +163,76 @@ func TestToolStreamSpecShapes(t *testing.T) {
 		t.Fatal("--json must print the document")
 	}
 }
+
+// TestToolsReposGroup: the repos group lists its commands, and a typo names them.
+func TestToolsReposGroup(t *testing.T) {
+	out := captureStdout(t, func() {
+		if err := runToolsRepos(func() (*client.Client, error) {
+			t.Fatal("help must not resolve a server")
+			return nil, nil
+		}, nil); err != nil {
+			t.Fatalf("repos with no args: %v", err)
+		}
+	})
+	for _, want := range []string{"list", "list-worktrees", "--json"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("repos help is missing %q:\n%s", want, out)
+		}
+	}
+	err := runToolsRepos(func() (*client.Client, error) { return nil, nil }, []string{"tree"})
+	if err == nil || !strings.Contains(err.Error(), "list or list-worktrees") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestToolsReposSubcommandHelpAndFlags: -h works at each level, and a positional
+// argument is refused before anything is resolved.
+func TestToolsReposSubcommandHelpAndFlags(t *testing.T) {
+	neverResolve := func() (*client.Client, error) {
+		t.Fatal("help and bad args must not resolve a server")
+		return nil, nil
+	}
+	for _, cmd := range []string{"list", "list-worktrees"} {
+		out := captureStdout(t, func() {
+			var err error
+			if cmd == "list" {
+				err = runToolsReposList(neverResolve, []string{"-h"})
+			} else {
+				err = runToolsReposWorktrees(neverResolve, []string{"-h"})
+			}
+			if err != nil {
+				t.Fatalf("%s -h: %v", cmd, err)
+			}
+		})
+		if !strings.Contains(out, "--json") {
+			t.Fatalf("%s help is missing --json:\n%s", cmd, out)
+		}
+	}
+	if err := runToolsReposList(neverResolve, []string{"extra"}); err == nil {
+		t.Fatal("a positional argument was accepted")
+	}
+	if err := runToolsReposWorktrees(neverResolve, []string{"extra"}); err == nil {
+		t.Fatal("a positional argument was accepted")
+	}
+}
+
+// TestPrintToolDocumentReadsResponse: the gitp2p endpoints call the document
+// "response", the tools endpoints call it "document"; --json prints either.
+func TestPrintToolDocumentReadsResponse(t *testing.T) {
+	out := captureStdout(t, func() {
+		_ = printToolDocument(map[string]any{
+			"type":     "done",
+			"response": map[string]any{"schema": 1, "kind": "repos.list"},
+		})
+	})
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("output is not JSON: %v\n%s", err, out)
+	}
+	if doc["kind"] != "repos.list" {
+		t.Fatalf("doc = %+v", doc)
+	}
+	if strings.Contains(out, `"type"`) {
+		t.Fatalf("the envelope leaked:\n%s", out)
+	}
+}

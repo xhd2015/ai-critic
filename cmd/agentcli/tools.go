@@ -22,6 +22,8 @@ Commands:
              install path, package owner and any second copy on PATH
   os-info    machine image: os, virtualisation, cpu, memory, disk, network,
              container limits, plus live cpu/memory usage and io pressure
+  repos      the repository caches on the machine: what they are, where each
+             came from, and which worktrees are checked out of them
 
 Both stream their output as it is collected and print one JSON document with
 --json.
@@ -32,6 +34,8 @@ Examples:
   remote-agent tools collect --json > tools.json
   remote-agent tools os-info
   remote-agent tools os-info --interval 0        # static only, no sampling
+  remote-agent tools repos list
+  remote-agent tools repos list-worktrees
 `
 
 const toolsCollectHelp = `Usage: remote-agent tools collect [OPTIONS]
@@ -68,6 +72,44 @@ Options:
 Exit status: 0 when the machine was described, 1 on an error.
 `
 
+const toolsReposHelp = `Usage: remote-agent tools repos <command> [OPTIONS]
+
+The repository caches gitp2p keeps on the machine (by default under
+/work/repos), and the worktrees checked out of them.
+
+Commands:
+  list            every registered cache: name, origin, absolute path, when it
+                  was created, by whom, and when it was last used
+  list-worktrees  the same list plus each cache's live worktrees, read from
+                  git itself: path, HEAD, branch, owner, locked, prunable
+
+The registry only records where a cache came from; worktrees are always read
+live, so this never goes stale. Both stream, and --json prints one document.
+`
+
+const toolsReposListHelp = `Usage: remote-agent tools repos list [OPTIONS]
+
+List the repository caches the registry knows about.
+
+Options:
+  --json       print one JSON document instead of a streamed tree
+  -h, --help   Show this help message.
+
+An entry whose directory is gone is shown as stale: the registry is a record,
+not a promise. Exit status is 0 unless the listing itself failed.
+`
+
+const toolsReposWorktreesHelp = `Usage: remote-agent tools repos list-worktrees [OPTIONS]
+
+List the caches and the worktrees checked out of each one, as git reports them
+right now (a cache that cannot be read keeps an error and does not hide the
+others).
+
+Options:
+  --json       print one JSON document instead of a streamed tree
+  -h, --help   Show this help message.
+`
+
 // runTools dispatches the tools command group.
 func runTools(resolve func() (*client.Client, error), args []string) error {
 	if len(args) == 0 {
@@ -79,6 +121,8 @@ func runTools(resolve func() (*client.Client, error), args []string) error {
 		return runToolsCollect(resolve, args[1:])
 	case "os-info":
 		return runToolsOSInfo(resolve, args[1:])
+	case "repos":
+		return runToolsRepos(resolve, args[1:])
 	case "-h", "--help", "help":
 		fmt.Print(toolsHelp)
 		return nil
@@ -116,6 +160,69 @@ func runToolsCollect(resolve func() (*client.Client, error), args []string) erro
 		body:   body,
 		json:   jsonOut,
 		action: "tools collect",
+	}.spec())
+}
+
+// runToolsRepos dispatches the repository listing commands.
+func runToolsRepos(resolve func() (*client.Client, error), args []string) error {
+	if len(args) == 0 {
+		fmt.Print(toolsReposHelp)
+		return nil
+	}
+	switch args[0] {
+	case "list":
+		return runToolsReposList(resolve, args[1:])
+	case "list-worktrees":
+		return runToolsReposWorktrees(resolve, args[1:])
+	case "-h", "--help", "help":
+		fmt.Print(toolsReposHelp)
+		return nil
+	default:
+		return fmt.Errorf("unknown repos command %q (want list or list-worktrees); see 'remote-agent tools repos -h'", args[0])
+	}
+}
+
+// runToolsReposList streams the registry.
+func runToolsReposList(resolve func() (*client.Client, error), args []string) error {
+	var jsonOut bool
+	args, err := flags.
+		Bool("--json", &jsonOut).
+		HelpFunc("-h,--help", func() { fmt.Print(toolsReposListHelp) }).
+		HelpNoExit().
+		Parse(args)
+	if err != nil {
+		if errors.Is(err, flags.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if len(args) > 0 {
+		return fmt.Errorf("tools repos list takes no positional arguments, got %v", args)
+	}
+	return streamcmd.Run(resolve, toolStreamSpec{
+		path: "/api/gitp2p/_repos/list/stream", body: map[string]any{}, json: jsonOut,
+	}.spec())
+}
+
+// runToolsReposWorktrees streams the caches with their live worktrees.
+func runToolsReposWorktrees(resolve func() (*client.Client, error), args []string) error {
+	var jsonOut bool
+	args, err := flags.
+		Bool("--json", &jsonOut).
+		HelpFunc("-h,--help", func() { fmt.Print(toolsReposWorktreesHelp) }).
+		HelpNoExit().
+		Parse(args)
+	if err != nil {
+		if errors.Is(err, flags.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if len(args) > 0 {
+		return fmt.Errorf("tools repos list-worktrees takes no positional arguments, got %v", args)
+	}
+	return streamcmd.Run(resolve, toolStreamSpec{
+		path: "/api/gitp2p/_repos/worktrees/stream", body: map[string]any{}, json: jsonOut,
 	}.spec())
 }
 
@@ -217,9 +324,14 @@ func printToolLine(ev client.StreamEvent) error {
 	return nil
 }
 
-// printToolDocument prints the collected document for --json.
+// printToolDocument prints the collected document for --json. The tools
+// endpoints call it "document", the gitp2p endpoints (which predate them) call
+// it "response"; either way the envelope itself is not printed.
 func printToolDocument(done map[string]any) error {
 	doc, ok := done["document"]
+	if !ok {
+		doc, ok = done["response"]
+	}
 	if !ok {
 		doc = done
 	}
