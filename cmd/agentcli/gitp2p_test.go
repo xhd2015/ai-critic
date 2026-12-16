@@ -841,3 +841,19 @@ func TestRecordedTargetOwnedByAnotherCheckoutIsDerivedAgain(t *testing.T) {
 		t.Fatalf("mapping = %+v", m)
 	}
 }
+
+// TestSkippedLineNamesExecutables: the executables left out of a snapshot are
+// reported, so a smaller `dirty` count is explained rather than puzzling.
+func TestSkippedLineNamesExecutables(t *testing.T) {
+	var res gitp2p.SyncResult
+	if got := skippedLine(res); got != "" {
+		t.Fatalf("no skipped executables must print nothing: %q", got)
+	}
+	res.Local.SkippedExecutables = []string{"db-time-roundtrip", "debug.bin"}
+	got := skippedLine(res)
+	for _, want := range []string{"skipped  2 executable file(s)", "db-time-roundtrip", "debug.bin"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("line %q does not mention %q", got, want)
+		}
+	}
+}

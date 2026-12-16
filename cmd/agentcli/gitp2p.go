@@ -235,6 +235,9 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		fmt.Printf("history  %s\n", historyLine(res))
 		fmt.Printf("files    %s\n", filesLine(res, filesEqual))
 		fmt.Printf("ignored  %s\n", ignoredLine(res.Mode, res.EffectiveIgnored, res.LocalIgnored, res.Remote.Ignored))
+		if line := skippedLine(res); line != "" {
+			fmt.Println(line)
+		}
 		fmt.Printf("mapped   %s\n", mappedLine(res))
 		if kids := statusChildren(cli, parsed); len(kids) > 0 {
 			fmt.Printf("children %s\n", childrenSummary(kids))
@@ -380,6 +383,9 @@ func (p *syncStagePrinter) onStage(stage string, res gitp2p.SyncResult) {
 		fmt.Printf("history  %s\n", historyLine(res))
 		fmt.Printf("files    %s\n", filesLine(res, filesEqual))
 		fmt.Printf("ignored  %s\n", ignoredLine(res.Mode, res.EffectiveIgnored, res.LocalIgnored, res.Remote.Ignored))
+		if line := skippedLine(res); line != "" {
+			fmt.Println(line)
+		}
 		fmt.Printf("mapped   %s\n", mappedLine(res))
 	case "sending":
 		warnBranchMismatch(p.parsed.Local, res.Remote)
@@ -685,6 +691,17 @@ func syncStateWord(res gitp2p.SyncResult, parsed gitP2PArgs) string {
 }
 
 // mappedLine describes who owns the remote worktree.
+// skippedLine names the executable binaries left out of the snapshot. They are
+// built on each machine, so nothing about them travels — saying so keeps the
+// missing `dirty` count from looking like a bug.
+func skippedLine(res gitp2p.SyncResult) string {
+	skipped := append(append([]string{}, res.Local.SkippedExecutables...), res.Remote.SkippedExecutables...)
+	if len(skipped) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("skipped  %d executable file(s): %s", len(skipped), summarise(skipped, 5))
+}
+
 func mappedLine(res gitp2p.SyncResult) string {
 	owner := res.Remote.Mapping
 	if owner == nil {
