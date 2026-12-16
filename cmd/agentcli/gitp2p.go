@@ -190,7 +190,7 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		User:        parsed.User,
 		Source:      parsed.Local,
 		Host:        hostname(),
-		Excludes:    parsed.Excludes,
+		Excludes:    excludesWithDefaults(parsed.Excludes),
 		DryRun:      true,
 		Facts:       &httpFacts{cli: cli, user: parsed.User},
 		Fetcher:     &httpFetcher{cli: cli},
@@ -344,7 +344,7 @@ func syncOnce(cli *client.Client, parsed gitP2PArgs, o syncOnceOptions) (gitp2p.
 		User:        parsed.User,
 		Source:      parsed.Local,
 		Host:        hostname(),
-		Excludes:    parsed.Excludes,
+		Excludes:    excludesWithDefaults(parsed.Excludes),
 		DryRun:      parsed.DryRun,
 		Force:       parsed.Force,
 		MaxBytes:    maxBytes,
@@ -915,6 +915,29 @@ func (f *httpFetcher) Fetch(ctx context.Context, remotePath, sha, dstDir string)
 
 // mappingFile is where "this local checkout lives there" is remembered, so a
 // later run needs neither --remote nor --user.
+// excludesWithDefaults makes --exclude additive: the built-in build-output
+// exclusions always apply, and each --exclude entry is added to them. Passing a
+// list alone would drop .build/, artifacts/ and friends the moment one path is
+// named on the command line.
+func excludesWithDefaults(user []string) []string {
+	out := append([]string{}, gitp2p.DefaultExcludes()...)
+	seen := map[string]struct{}{}
+	for _, e := range out {
+		seen[e] = struct{}{}
+	}
+	for _, e := range user {
+		if e == "" {
+			continue
+		}
+		if _, ok := seen[e]; ok {
+			continue
+		}
+		seen[e] = struct{}{}
+		out = append(out, e)
+	}
+	return out
+}
+
 func mappingFile() string {
 	home := os.Getenv("DEVNET_HOME")
 	if home == "" {
