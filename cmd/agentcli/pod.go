@@ -705,11 +705,15 @@ func runPodShow(resolve func() (*client.Client, error), args []string) error {
 		return err
 	}
 	if jsonOut {
+		drift := findings.all()
+		if drift == nil {
+			drift = []string{}
+		}
 		return printJSONValue(map[string]any{
 			"version":  podManifestVersion,
 			"spec":     spec,
 			"observed": st,
-			"drift":    findings.all(),
+			"drift":    drift,
 		})
 	}
 	fmt.Printf("spec     %s (%d users, %d checkouts)\n", specFile, len(spec.Users), len(spec.Checkouts))
