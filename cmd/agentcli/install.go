@@ -22,11 +22,14 @@ func installHelp() string {
 	if name == "" {
 		name = "remote-agent"
 	}
-	return fmt.Sprintf(`Usage: %s install <cmd> [--dir DIR] [options]
+	return fmt.Sprintf(`Usage: %s install <cmd> [--dir DIR] [--user NAME] [options]
 
-Cross-build <cmd> from local Go source for the remote OS/arch, then upload
-it to the remote's existing path, or ~/.local/bin if it is not installed yet.
-Ensures ~/.local/bin is on PATH in remote shell profiles when installing there.
+Cross-build <cmd> from local Go source for the remote OS/arch, then upload it to
+that user's ~/.local/bin and keep the directory on PATH in their shell profiles.
+
+Not a package manager: it installs only what this tree builds (see the detection
+below), never a release you downloaded. Anything else belongs to the pod's own
+toolchain.
 
 Build detection matches wrk --reinstall-local:
   ./script/<cmd>/install  >  ./script/install (only when cmd is the module basename)
@@ -44,6 +47,9 @@ Arguments:
 
 Options:
   --dir DIR           Source tree (default: current directory; scanned like wrk)
+  --user NAME         Install as this pod user: the destination is that user's
+                      ~/.local/bin and their rc files get it on PATH (default:
+                      the server user, usually root)
   --goos OS           Override remote GOOS
   --goarch ARCH       Override remote GOARCH
   --dry-run           Probe and print the plan; do not build or upload
@@ -51,7 +57,7 @@ Options:
 `, name)
 }
 
-func runInstall(resolve func() (*client.Client, error), args []string, stdout, stderr io.Writer) error {
+func runInstall(resolve func() (*client.Client, error), args []string, stdout, stderr io.Writer, inheritUser string) error {
 	if stdout == nil {
 		stdout = os.Stdout
 	}
@@ -60,12 +66,14 @@ func runInstall(resolve func() (*client.Client, error), args []string, stdout, s
 	}
 
 	var sourceDir string
+	var userFlag string
 	var goosFlag string
 	var goarchFlag string
 	var dryRun bool
 
 	args, err := flags.
 		String("--dir", &sourceDir).
+		String("--user", &userFlag).
 		String("--goos", &goosFlag).
 		String("--goarch", &goarchFlag).
 		Bool("--dry-run", &dryRun).
@@ -89,6 +97,15 @@ func runInstall(resolve func() (*client.Client, error), args []string, stdout, s
 	cmdName := strings.TrimSpace(args[0])
 	if err := validateInstallCmdName(cmdName); err != nil {
 		return err
+	}
+	user := strings.TrimSpace(userFlag)
+	if user == "" {
+		user = strings.TrimSpace(inheritUser)
+	}
+	if user != "" {
+		if err := validateInstallCmdName(user); err != nil {
+			return fmt.Errorf("invalid --user %q", user)
+		}
 	}
 
 	const stages = 4
@@ -127,7 +144,7 @@ func runInstall(resolve func() (*client.Client, error), args []string, stdout, s
 	if err != nil {
 		return err
 	}
-	remote := liveInstallRemote{cli: cli}
+	remote := execInstallRemote{cli: cli, user: user}
 
 	goos, goarch, src, warn := resolveInstallTarget(cli, goosFlag, goarchFlag)
 	if warn != "" {
@@ -139,6 +156,11 @@ func runInstall(resolve func() (*client.Client, error), args []string, stdout, s
 	if err != nil {
 		return err
 	}
+	who := user
+	if who == "" {
+		who = "server user"
+	}
+	stageDetail(stderr, 1, stages, "notice: as %s  (~ = %s)", who, home)
 	lookPath, err := remote.LookCommand(cmdName)
 	if err != nil {
 		return err
@@ -346,11 +368,7 @@ func printInstallDryRun(stdout, stderr io.Writer, item installplan.Item, goos, g
 	}
 
 	stagePrint(stderr, 3, 4, "upload", "→ "+dest.Primary)
-	if dest.FromPATH {
-		stageDetail(stderr, 3, 4, "would: upload %s → %s (existing on PATH)", item.BinName, dest.Primary)
-	} else {
-		stageDetail(stderr, 3, 4, "would: upload %s → %s (default ~/.local/bin)", item.BinName, dest.Primary)
-	}
+	stageDetail(stderr, 3, 4, "would: upload %s → %s (the user's ~/.local/bin)", item.BinName, dest.Primary)
 	for _, extra := range dest.Extras {
 		stageDetail(stderr, 3, 4, "would: also %s", extra)
 	}

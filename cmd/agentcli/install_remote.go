@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/xhd2015/ai-critic/client"
 	shelllocalbin "github.com/xhd2015/dot-pkgs/go-pkgs/shell/localbin"
@@ -22,133 +23,192 @@ type installRemote interface {
 	WriteFile(remotePath string, data []byte) error
 }
 
-type liveInstallRemote struct {
-	cli *client.Client
+// execInstallRemote is the one implementation: every remote operation is a
+// command on the pod, run as user: "" is the server's own user, so root and a
+// named user are one code path with a single wrapper between them.
+//
+// It deliberately avoids the file APIs (GetHome / CheckPath / UploadFile):
+// those write as the server process. A file has to be written by the user who
+// will own it, and a shell is the only way to become that user.
+type execInstallRemote struct {
+	cli  *client.Client
+	user string
 }
 
-func (r liveInstallRemote) Home() (string, error) {
-	info, err := r.cli.GetHome()
+// scriptArgv is argv for a POSIX shell script, run as user when one was named.
+// No login shell: a profile may print, and this output is captured.
+func scriptArgv(user, script string) []string {
+	argv := []string{"/bin/sh", "-c", script}
+	if user == "" {
+		return argv
+	}
+	return append([]string{"/sbin/runuser", "-u", user, "--"}, argv...)
+}
+
+// loginArgv is argv for a command that needs the user's login environment
+// (PATH, toolchains): the runuser wrapper supplies one for a named user, and
+// root gets the same shell directly.
+func loginArgv(user, shell string, argv ...string) []string {
+	if user != "" {
+		return wrapRunuserShellArgv(user, shell, argv)
+	}
+	return append([]string{shell, "-lc", runuserLoginShell, "_"}, argv...)
+}
+
+// installExitError is a command that ran and failed. It keeps the exit code so a
+// probe can tell "no" from "broken".
+type installExitError struct {
+	code int
+	msg  string
+}
+
+func (e *installExitError) Error() string { return e.msg }
+
+// run executes argv on the pod, collecting stdout. A non-zero exit is an
+// installExitError; err itself is reserved for the transport.
+func (r execInstallRemote) run(argv []string, stdin []byte) (string, error) {
+	var outBuf, errBuf bytes.Buffer
+	code, err := r.cli.Exec(client.ExecRequest{Argv: argv, Stdin: stdin}, func(ev client.ExecEvent) {
+		switch ev.Type {
+		case "stdout":
+			outBuf.WriteString(ev.Data)
+		case "stderr":
+			errBuf.WriteString(ev.Data)
+		}
+	})
 	if err != nil {
 		return "", err
 	}
-	home := strings.TrimRight(strings.TrimSpace(info.Home), "/")
+	if code != 0 {
+		msg := strings.TrimSpace(errBuf.String())
+		if msg == "" {
+			msg = fmt.Sprintf("exit %d", code)
+		}
+		return outBuf.String(), &installExitError{code: code, msg: msg}
+	}
+	return outBuf.String(), nil
+}
+
+// script runs one shell script on the pod as the actor's user.
+func (r execInstallRemote) script(script string, stdin []byte) (string, error) {
+	return r.run(scriptArgv(r.user, script), stdin)
+}
+
+// login runs argv in a login shell as the actor's user.
+func (r execInstallRemote) login(argv ...string) (string, error) {
+	return r.run(loginArgv(r.user, "bash", argv...), nil)
+}
+
+func (r execInstallRemote) Home() (string, error) {
+	out, err := r.script(`printf %s "$HOME"`, nil)
+	if err != nil {
+		return "", fmt.Errorf("read remote HOME: %w", err)
+	}
+	home := strings.TrimRight(strings.TrimSpace(out), "/")
 	if home == "" {
 		return "", fmt.Errorf("remote HOME is empty")
 	}
 	return home, nil
 }
 
-func (r liveInstallRemote) LookCommand(name string) (string, error) {
+func (r execInstallRemote) LookCommand(name string) (string, error) {
 	for _, shell := range []string{"bash", "zsh"} {
-		out, code, err := r.execCapture(shell, "-lc", "command -v "+name)
+		out, err := r.run(loginArgv(r.user, shell, "sh", "-c", "command -v "+shellSingleQuote(name)), nil)
 		if err != nil {
-			continue
+			continue // not on this shell's PATH
 		}
-		if code != 0 {
-			continue
-		}
-		p := strings.TrimSpace(out)
-		if p != "" {
+		if p := strings.TrimSpace(out); p != "" {
 			return p, nil
 		}
 	}
 	return "", nil
 }
 
-func (r liveInstallRemote) GoEnv(name string) (string, error) {
-	out, code, err := r.execCapture("bash", "-lc", "go env "+name)
-	if err != nil || code != 0 {
-		out, code, err = r.execCapture("zsh", "-lc", "go env "+name)
-		if err != nil || code != 0 {
-			return "", nil
+func (r execInstallRemote) GoEnv(name string) (string, error) {
+	for _, shell := range []string{"bash", "zsh"} {
+		out, err := r.run(loginArgv(r.user, shell, "go", "env", name), nil)
+		if err != nil {
+			continue
 		}
+		return strings.TrimSpace(out), nil
 	}
-	return strings.TrimSpace(out), nil
+	return "", nil
 }
 
-func (r liveInstallRemote) CheckExists(remotePath string) (bool, error) {
-	info, err := r.cli.CheckPath(remotePath)
+func (r execInstallRemote) CheckExists(remotePath string) (bool, error) {
+	_, err := r.script("test -f "+shellSingleQuote(remotePath), nil)
+	if err == nil {
+		return true, nil
+	}
+	if _, isExit := err.(*installExitError); isExit {
+		return false, nil
+	}
+	return false, err
+}
+
+// ReadFile answers exists=false for a missing path; any other failure
+// is an error. The script uses exit 3 for "missing", so the two cannot be
+// confused with a broken shell or a permission problem.
+func (r execInstallRemote) ReadFile(remotePath string) ([]byte, bool, error) {
+	q := shellSingleQuote(remotePath)
+	out, err := r.script(fmt.Sprintf("if [ ! -f %s ]; then exit 3; fi\ncat %s", q, q), nil)
 	if err != nil {
-		return false, err
+		if ee, ok := err.(*installExitError); ok && ee.code == 3 {
+			return nil, false, nil
+		}
+		return nil, false, err
 	}
-	return info != nil && info.Exists && !info.IsDir, nil
+	return []byte(out), true, nil
 }
 
-func (r liveInstallRemote) UploadExec(localPath, remotePath string) error {
-	_, err := r.cli.UploadFile(localPath, remotePath, client.UploadOptions{ChmodExec: true}, printUploadProgress)
+func (r execInstallRemote) WriteFile(remotePath string, data []byte) error {
+	_, err := r.script("cat > "+shellSingleQuote(remotePath), data)
 	return err
 }
 
-func (r liveInstallRemote) ReadFile(remotePath string) ([]byte, bool, error) {
-	exists, err := r.CheckExists(remotePath)
-	if err != nil {
-		return nil, false, err
+// UploadExec carries the binary through /tmp and lets the user it belongs to
+// put it in place: `install -m 0755` creates a new file, so ownership is right
+// without a chown, and the destination directory is theirs too.
+func (r execInstallRemote) UploadExec(localPath, dest string) error {
+	tmp := path.Join("/tmp", fmt.Sprintf("remote-agent-install-%d-%d", os.Getpid(), time.Now().UnixNano()))
+	if _, err := r.cli.UploadFile(localPath, tmp, client.UploadOptions{}, printUploadProgress); err != nil {
+		return err
 	}
-	if !exists {
-		return nil, false, nil
+	q := shellSingleQuote
+	script := installUploadScript(tmp, dest)
+	if _, err := r.script(script, nil); err != nil {
+		// Do not leave the staged copy behind on failure.
+		_, _ = r.script("rm -f "+q(tmp), nil)
+		return err
 	}
-	tmp, err := os.CreateTemp("", "remote-agent-install-rc-*")
-	if err != nil {
-		return nil, false, err
-	}
-	tmpName := tmp.Name()
-	_ = tmp.Close()
-	defer os.Remove(tmpName)
-	if _, err := r.cli.DownloadFile(remotePath, tmpName, client.DownloadOptions{}, nil); err != nil {
-		return nil, false, err
-	}
-	data, err := os.ReadFile(tmpName)
-	if err != nil {
-		return nil, false, err
-	}
-	return data, true, nil
+	return nil
 }
 
-func (r liveInstallRemote) WriteFile(remotePath string, data []byte) error {
-	tmp, err := os.CreateTemp("", "remote-agent-install-write-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
-		return err
-	}
-	defer os.Remove(tmpName)
-	_, err = r.cli.UploadFile(tmpName, remotePath, client.UploadOptions{}, nil)
-	return err
-}
-
-func (r liveInstallRemote) execCapture(argv ...string) (stdout string, code int, err error) {
-	var buf bytes.Buffer
-	code, err = r.cli.Exec(client.ExecRequest{Argv: argv}, func(ev client.ExecEvent) {
-		if ev.Type == "stdout" {
-			buf.WriteString(ev.Data)
-		}
-	})
-	return buf.String(), code, err
+// installUploadScript moves the staged binary into place as whoever runs it: a
+// fresh file by `install`, so the owner is the user doing the install, and the
+// destination directory created for them likewise.
+func installUploadScript(tmp, dest string) string {
+	q := shellSingleQuote
+	return fmt.Sprintf(
+		"set -e\nmkdir -p %s\ninstall -m 0755 %s %s\nrm -f %s",
+		q(path.Dir(dest)), q(tmp), q(dest), q(tmp),
+	)
 }
 
 type remoteInstallDest struct {
 	Primary       string
 	Extras        []string
-	FromPATH      bool
 	SystemWarning string
 }
 
+// planRemoteInstallDest puts every install in the user's own ~/.local/bin. A
+// copy that is already on the user's PATH (a go/bin binary, say) becomes
+// an extra the same build is also written to, so nothing stale shadows it.
 func planRemoteInstallDest(binName, home, lookPath, gobin, gopath string) remoteInstallDest {
 	localBin := path.Join(home, ".local", "bin", binName)
 	var extras []string
 	addExtra := func(p string) {
-		if p == "" || p == lookPath {
-			return
-		}
-		if !remotePathUnderHome(p, home) {
+		if p == "" || p == localBin || !remotePathUnderHome(p, home) {
 			return
 		}
 		for _, e := range extras {
@@ -159,19 +219,13 @@ func planRemoteInstallDest(binName, home, lookPath, gobin, gopath string) remote
 		extras = append(extras, p)
 	}
 
-	var dest remoteInstallDest
-	if lookPath != "" && remotePathUnderHome(lookPath, home) {
-		dest.Primary = lookPath
-		dest.FromPATH = true
-	} else {
-		if lookPath != "" {
+	dest := remoteInstallDest{Primary: localBin}
+	if lookPath != "" {
+		if remotePathUnderHome(lookPath, home) {
+			addExtra(lookPath)
+		} else {
 			dest.SystemWarning = fmt.Sprintf("remote LookPath is %s; not overwriting a system path", lookPath)
 		}
-		dest.Primary = localBin
-	}
-
-	if dest.Primary != localBin {
-		addExtra(localBin)
 	}
 	if gobin = strings.TrimSpace(gobin); gobin != "" {
 		addExtra(path.Join(gobin, binName))

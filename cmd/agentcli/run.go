@@ -108,8 +108,11 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	cmd := args[0]
 	rest := args[1:]
 
-	if cmd != "exec" && (execUser != "" || len(execCreds) > 0 || execDir != "") {
-		return fmt.Errorf("--user, --dir and --with-tmp-credential are only supported for exec (got %q)", cmd)
+	if execUser != "" && cmd != "exec" && cmd != "install" {
+		return fmt.Errorf("--user is only supported for the exec and install commands (got %q)", cmd)
+	}
+	if cmd != "exec" && (len(execCreds) > 0 || execDir != "") {
+		return fmt.Errorf("--dir and --with-tmp-credential are only supported for exec (got %q)", cmd)
 	}
 
 	resolve := func() (*client.Client, error) {
@@ -127,7 +130,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	case "ping":
 		return runPing(resolve, rest)
 	case "install":
-		return runInstall(resolve, rest, stdout, stderr)
+		return runInstall(resolve, rest, stdout, stderr, execUser)
 	case "upload":
 		if wantsHelp(rest) {
 			return runUpload(nil, rest)

@@ -207,6 +207,13 @@ func wrapRunuserArgvIn(user, dir string, argv []string) []string {
 	return append(wrapped, argv...)
 }
 
+// wrapRunuserShellArgv is the same wrapper with a chosen login shell, for the
+// probes that try one shell and then another (bash, zsh) to find a toolchain.
+func wrapRunuserShellArgv(user, shell string, argv []string) []string {
+	wrapped := []string{"/sbin/runuser", "-u", user, "--", shell, "-lc", runuserLoginShell, "_"}
+	return append(wrapped, argv...)
+}
+
 // wrapDirArgv applies --dir without --user: the server runs the command as
 // itself, so the directory has to come from a shell wrapper here.
 func wrapDirArgv(dir string, argv []string) []string {
