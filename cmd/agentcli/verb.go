@@ -60,6 +60,10 @@ func (v g2pVerb) actionText(action string) string {
 
 // stateWord is the verdict of one run.
 func (v g2pVerb) stateWord(res gitp2p.SyncResult, dryRun bool) string {
+	if res.Action == "init" {
+		// The first sync only plans here: the worktree does not exist yet.
+		return "would create"
+	}
 	if res.Noop {
 		return v.noop
 	}

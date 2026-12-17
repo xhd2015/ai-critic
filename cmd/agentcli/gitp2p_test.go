@@ -960,3 +960,93 @@ func helpActionBlock(help, action string) string {
 	}
 	return strings.Join(out, "\n")
 }
+
+// TestRemoteLineNamesAMissingPath: a path that is not a checkout yet has no
+// commit to show; printing its (empty) head and "dirty 0" reads like a real
+// comparison.
+func TestRemoteLineNamesAMissingPath(t *testing.T) {
+	res := gitp2p.SyncResult{Remote: gitp2p.Facts{State: gitp2p.StatePathMissing}}
+	if got := remoteLine(res); got != "remote   (missing)" {
+		t.Fatalf("remote line = %q", got)
+	}
+	res.Remote = gitp2p.Facts{State: gitp2p.StatePathEmpty}
+	if got := remoteLine(res); got != "remote   (empty)" {
+		t.Fatalf("remote line = %q", got)
+	}
+	res.Remote = gitp2p.Facts{State: gitp2p.StatePathRepo, Head: "0123456789abcdef", Branch: "master", Dirty: 3}
+	if got := remoteLine(res); got != "remote   012345678  master  dirty 3" {
+		t.Fatalf("remote line = %q", got)
+	}
+}
+
+// TestInitPlanLine: the first sync into a missing path says what it would set
+// up, and how much would follow.
+func TestInitPlanLine(t *testing.T) {
+	parsed := gitP2PArgs{Local: "/tmp/x"}
+	clean := gitp2p.SyncResult{Remote: gitp2p.Facts{State: gitp2p.StatePathMissing}}
+	if got := initPlanLine(parsed, clean); !strings.Contains(got, "would create it as a worktree of the cached repository") ||
+		!strings.Contains(got, "this checkout is clean") {
+		t.Fatalf("clean plan = %q", got)
+	}
+	dirty := gitp2p.SyncResult{
+		Remote: gitp2p.Facts{State: gitp2p.StatePathMissing},
+		Paths:  2, Bytes: 2048,
+	}
+	if got := initPlanLine(parsed, dirty); !strings.Contains(got, "then send 2 file(s) (2.0 KiB)") {
+		t.Fatalf("dirty plan = %q", got)
+	}
+}
+
+// TestInitPlanStage: a dry run prints the plan instead of a comparison it could
+// not have made.
+func TestInitPlanStage(t *testing.T) {
+	parsed := gitP2PArgs{Local: t.TempDir(), Action: "mirror", DryRun: true, Force: true}
+	pr := &syncStagePrinter{parsed: parsed}
+	res := gitp2p.SyncResult{
+		Remote: gitp2p.Facts{State: gitp2p.StatePathMissing},
+		Local:  gitp2p.Snapshot{Head: "a951ab4fa0000000000000000000000000000000", Dirty: 1},
+		Action: "init", Paths: 1, Bytes: 300,
+	}
+	out := captureStdout(t, func() { pr.onStage("init-plan", res) })
+	for _, want := range []string{
+		"local    a951ab4fa",
+		"remote   (missing)",
+		"init     would create it as a worktree of the cached repository",
+		"then send 1 file(s) (300 B)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("plan output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "identical") {
+		t.Fatalf("a missing path must not read as identical:\n%s", out)
+	}
+}
+
+// TestInitPlanStateWord: an init plan's verdict is "would create", not a no-op.
+func TestInitPlanStateWord(t *testing.T) {
+	mirror := verbFor("mirror")
+	if got := mirror.stateWord(gitp2p.SyncResult{Action: "init"}, true); got != "would create" {
+		t.Fatalf("state word = %q", got)
+	}
+	if got := mirror.stateWord(gitp2p.SyncResult{Noop: true}, true); got != mirror.noop {
+		t.Fatalf("noop state word = %q, want %q", got, mirror.noop)
+	}
+}
+
+// TestChildrenSummaryCountsWouldCreate: a planned child is reported, and is not
+// a failure.
+func TestChildrenSummaryCountsWouldCreate(t *testing.T) {
+	children := []childSync{
+		{Rel: "external/a", State: "would create", Detail: "worktree + 2 file(s) (2.0 KiB)"},
+		{Rel: "external/b", State: "identical", Detail: "already identical"},
+	}
+	out := captureStdout(t, func() { printChildren(children, gitP2PArgs{Action: "mirror", DryRun: true}) })
+	if !strings.Contains(out, "0 mirrored, 1 already identical, 1 would create, 0 failed (of 2)") {
+		t.Fatalf("children summary = %q", out)
+	}
+	line := captureStdout(t, func() { printStateLine(verbFor("mirror"), "would create", children) })
+	if strings.Contains(line, "children failed") {
+		t.Fatalf("a planned child must not be counted as failed: %q", line)
+	}
+}

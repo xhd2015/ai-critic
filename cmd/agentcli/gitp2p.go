@@ -349,6 +349,35 @@ func conflictReason(c *gitp2p.ConflictError) string {
 	return c.Error()
 }
 
+// localLine is this machine's checkout in one line.
+func localLine(parsed gitP2PArgs, res gitp2p.SyncResult) string {
+	return fmt.Sprintf("local    %s  %s  dirty %d", shortSHA(res.Local.Head), localBranch(parsed.Local), res.Local.Dirty)
+}
+
+// remoteLine is the pod's checkout in one line. A path that is not a checkout
+// yet has no commit to show: "dirty 0" would read like a real comparison
+// against an empty repository.
+func remoteLine(res gitp2p.SyncResult) string {
+	if st := res.Remote.State; st != "" && st != gitp2p.StatePathRepo {
+		return fmt.Sprintf("remote   (%s)", st)
+	}
+	return fmt.Sprintf("remote   %s  %s  dirty %d", shortHead(res.Remote), res.Remote.Branch, res.Remote.Dirty)
+}
+
+// initPlanLine says what the first sync into a missing path would do, in the
+// terms the run itself uses: a worktree from the cached repository, then the
+// changes this machine holds.
+func initPlanLine(parsed gitP2PArgs, res gitp2p.SyncResult) string {
+	what := "would create it as a worktree of the cached repository"
+	if branch := localBranch(parsed.Local); branch != "" {
+		what += " (branch " + branch + ")"
+	}
+	if res.Paths == 0 {
+		return what + "; this checkout is clean, so nothing would follow"
+	}
+	return fmt.Sprintf("%s, then send %d file(s) (%s)", what, res.Paths, humanBytes(res.Bytes))
+}
+
 func historyLine(res gitp2p.SyncResult) string {
 	switch res.State {
 	case gitp2p.StateIdentical:
@@ -427,8 +456,14 @@ func (p *syncStagePrinter) onStage(stage string, res gitp2p.SyncResult) {
 	case "local":
 		// The remote facts arrive before the local snapshot: say both, in the
 		// order the summary has always used.
-		fmt.Printf("local    %s  %s  dirty %d\n", shortSHA(res.Local.Head), localBranch(p.parsed.Local), res.Local.Dirty)
-		fmt.Printf("remote   %s  %s  dirty %d\n", shortHead(res.Remote), res.Remote.Branch, res.Remote.Dirty)
+		fmt.Println(localLine(p.parsed, res))
+		fmt.Println(remoteLine(res))
+	case "init-plan":
+		// A dry run against a path that is not a checkout yet: nothing to compare
+		// with, so say what the first sync would set up.
+		fmt.Println(localLine(p.parsed, res))
+		fmt.Println(remoteLine(res))
+		fmt.Printf("init     %s\n", initPlanLine(p.parsed, res))
 	case "classified":
 		filesEqual := res.Local.Tree != "" && res.Local.Tree == res.Remote.Tree
 		fmt.Printf("history  %s\n", historyLine(res))
@@ -513,6 +548,14 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		return childrenExit(children)
 	}
 	if parsed.DryRun {
+		if res.Action == "init" {
+			// The plan was printed while the run was in progress; nothing was
+			// created, so there is no payload to report.
+			printStateLine(verbFor(parsed.Action), "would create", children)
+			printTimings(res, parsed)
+			printChildren(children, parsed)
+			return childrenExit(children)
+		}
 		if len(res.Discards) > 0 {
 			fmt.Printf("discard  %d server path(s): %s\n", len(res.Discards), summarise(conflictPaths(res.Discards), 5))
 		}
@@ -547,7 +590,7 @@ func statusChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
 func printStateLine(verb g2pVerb, main string, children []childSync) {
 	failed := 0
 	for _, c := range children {
-		if !childChanged(c.State) && !childNoop(c.State) && c.State != "differs" {
+		if !childChanged(c.State) && !childNoop(c.State) && c.State != "differs" && c.State != "would create" {
 			failed++
 		}
 	}
@@ -565,7 +608,7 @@ func childrenSummary(kids []childSync) string {
 		switch {
 		case childNoop(k.State):
 			inSync++
-		case k.State == "differs":
+		case k.State == "differs", k.State == "would create":
 			differs++
 		default:
 			failed++
@@ -600,18 +643,25 @@ func printChildren(children []childSync, parsed gitP2PArgs) {
 		}
 	}
 	verb := verbFor(parsed.Action)
-	synced, inSync, failed := 0, 0, 0
+	synced, inSync, wouldCreate, failed := 0, 0, 0, 0
 	for _, c := range children {
 		switch {
 		case childChanged(c.State):
 			synced++
 		case childNoop(c.State):
 			inSync++
+		case c.State == "would create":
+			wouldCreate++
 		default:
 			failed++
 		}
 	}
-	fmt.Printf("state    %d %s, %d %s, %d failed (of %d)\n", synced, verb.stateDone, inSync, verb.noop, failed, len(children))
+	summary := fmt.Sprintf("%d %s, %d %s", synced, verb.stateDone, inSync, verb.noop)
+	if wouldCreate > 0 {
+		summary += fmt.Sprintf(", %d would create", wouldCreate)
+	}
+	summary += fmt.Sprintf(", %d failed (of %d)", failed, len(children))
+	fmt.Printf("state    %s\n", summary)
 }
 
 func effectiveParallel(parsed gitP2PArgs, n int) int {
@@ -714,6 +764,9 @@ func syncChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
 			switch {
 			case err == nil && res.Noop:
 				item.State, item.Detail = verb.stateNoop, verb.noop
+			case err == nil && res.Action == "init":
+				item.State, item.Detail = "would create", initPlanDetail(res)
+				printChildReport(&outBuf, res, child)
 			case err == nil:
 				item.State = verb.stateDone
 				item.Detail = fmt.Sprintf("%s (%s)", verb.actionText(res.Action), humanBytes(res.Bytes))
@@ -773,6 +826,14 @@ func printChildReport(w io.Writer, res gitp2p.SyncResult, parsed gitP2PArgs) {
 		printInit(w, res.Init)
 	}
 	fmt.Fprintf(w, "state    %s\n", syncStateWord(res, parsed))
+}
+
+// initPlanDetail is the child-sized version of initPlanLine: one line.
+func initPlanDetail(res gitp2p.SyncResult) string {
+	if res.Paths == 0 {
+		return "worktree only"
+	}
+	return fmt.Sprintf("worktree + %d file(s) (%s)", res.Paths, humanBytes(res.Bytes))
 }
 
 // syncStateWord is the one word a child reports, in the run's own wording.
