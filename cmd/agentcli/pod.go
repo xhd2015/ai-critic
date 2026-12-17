@@ -322,7 +322,9 @@ func podCollectInfoAll(cli *client.Client) ([]byte, error) {
 	err := streamcmd.Run(func() (*client.Client, error) { return cli, nil }, streamcmd.Spec{
 		Method: http.MethodPost,
 		Path:   "/api/remote-agent/info/all/stream",
-		Body:   map[string]any{},
+		// all_users: the state lists every pod user, not only the server's; the
+		// spec's users are checked against it.
+		Body: map[string]any{"all_users": true},
 		After: func(done map[string]any) error {
 			encoded, err := json.Marshal(infoDocument(done))
 			if err != nil {
