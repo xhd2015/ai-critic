@@ -537,7 +537,11 @@ func ensureUserPackage(u toolinfo.User, name string, toolchains map[string]strin
 // userGoEnv is the environment the user's own go toolchain needs: GOROOT of the
 // requested go toolchain and a PATH with the toolchains and the user's bins.
 func userGoEnv(u toolinfo.User, toolchains map[string]string) []string {
-	path := filepath.Join(u.Home, ".local", "bin") + ":" + filepath.Join(u.Home, "go", "bin") + ":" + os.Getenv("PATH")
+	path := strings.Join([]string{
+		filepath.Join(u.Home, ".local", "bin"),
+		filepath.Join(u.Home, "go", "bin"),
+		filepath.Join(u.Home, ".bun", "bin"),
+	}, ":") + ":" + os.Getenv("PATH")
 	env := []string{"HOME=" + u.Home, "PATH=" + path}
 	if version, ok := toolchains["go"]; ok && version != "" {
 		resolved := version
@@ -552,7 +556,8 @@ func userGoEnv(u toolinfo.User, toolchains map[string]string) []string {
 
 // packageVersion answers where a user-scoped package is and what version it is.
 func packageVersion(u toolinfo.User, pkg toolspkg.UserPackage, env []string) (path, version string) {
-	out, err := runAsUser(u, env, "bash", "-lc", "command -v "+shellQuote(pkg.Name))
+	// No login shell here: the environment handed in is the one under test.
+	out, err := runAsUser(u, env, "bash", "-c", "command -v "+shellQuote(pkg.Name))
 	if err != nil {
 		return "", ""
 	}
@@ -561,7 +566,7 @@ func packageVersion(u toolinfo.User, pkg toolspkg.UserPackage, env []string) (pa
 		return "", ""
 	}
 	version = ""
-	if verOut, err := runAsUser(u, env, "bash", "-lc", pkg.Name+" --version 2>/dev/null || "+pkg.Name+" version 2>/dev/null"); err == nil {
+	if verOut, err := runAsUser(u, env, "bash", "-c", pkg.Name+" --version 2>/dev/null || "+pkg.Name+" version 2>/dev/null"); err == nil {
 		version = firstLine(verOut)
 	}
 	return path, version

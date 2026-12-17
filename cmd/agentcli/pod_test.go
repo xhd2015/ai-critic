@@ -786,7 +786,7 @@ func TestPodEffectiveProfile(t *testing.T) {
 		Toolchains: map[string]string{"go": "1.25", "node": "24"},
 		Path:       []string{"~/.local/bin", "~/go/bin", "~/toolchains/go1.25/bin"},
 	}
-	env, path := podEffectiveProfile(u)
+	env, path := podEffectiveProfile(u, nil)
 	if env["GOROOT"] != "~/toolchains/go1.25" {
 		t.Fatalf("env = %v", env)
 	}
@@ -796,12 +796,12 @@ func TestPodEffectiveProfile(t *testing.T) {
 	}
 	// A spec env key of the same name wins over the derived value.
 	u.Env = map[string]string{"GOROOT": "~/custom/go"}
-	env, _ = podEffectiveProfile(u)
+	env, _ = podEffectiveProfile(u, nil)
 	if env["GOROOT"] != "~/custom/go" {
 		t.Fatalf("env override = %v", env)
 	}
 	// No toolchains: only what the block names.
-	env, path = podEffectiveProfile(podSpecUser{Name: "codelens-dev", Path: []string{"~/.local/bin"}})
+	env, path = podEffectiveProfile(podSpecUser{Name: "codelens-dev", Path: []string{"~/.local/bin"}}, nil)
 	if len(env) != 0 || fmt.Sprint(path) != "[~/.local/bin]" {
 		t.Fatalf("env=%v path=%v", env, path)
 	}

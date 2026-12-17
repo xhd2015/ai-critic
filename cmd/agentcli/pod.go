@@ -747,7 +747,13 @@ func podCompare(cli *client.Client, spec *podSpec, st *podState) (podFindings, e
 		if !known {
 			continue // the missing user is already reported
 		}
-		env, path := podEffectiveProfile(u)
+		obsDirs := map[string]string{}
+		for _, tc := range got.Toolchains {
+			if tc.Dir != "" {
+				obsDirs[tc.Tool] = tc.Dir
+			}
+		}
+		env, path := podEffectiveProfile(u, obsDirs)
 		for _, key := range sortedStringKeys(env) {
 			want := podExpandHome(env[key], got.Home)
 			if want == "" {
@@ -1252,11 +1258,14 @@ func runPodApply(resolve func() (*client.Client, error), args []string) error {
 	}
 
 	fmt.Printf("[3/%d] toolchains ", steps)
+	toolchainDirs := map[string]map[string]string{}
 	if !podSpecHasToolchains(spec) {
 		fmt.Println("not specified")
 	} else {
 		fmt.Println()
-		failures = append(failures, podApplyToolchains(cli, spec.Users, dryRun)...)
+		var errs []error
+		toolchainDirs, errs = podApplyToolchains(cli, spec.Users, dryRun)
+		failures = append(failures, errs...)
 	}
 
 	fmt.Printf("[4/%d] profile    ", steps)
@@ -1264,7 +1273,7 @@ func runPodApply(resolve func() (*client.Client, error), args []string) error {
 		fmt.Println("not specified")
 	} else {
 		fmt.Println()
-		failures = append(failures, podApplyProfiles(cli, spec.Users, dryRun)...)
+		failures = append(failures, podApplyProfiles(cli, spec.Users, toolchainDirs, dryRun)...)
 	}
 
 	fmt.Printf("[5/%d] tools      ", steps)
@@ -1437,7 +1446,7 @@ func podFoldHome(value, home string) string {
 // podSpecHasProfiles reports whether any user in the spec asks for env or PATH.
 func podSpecHasProfiles(spec *podSpec) bool {
 	for _, u := range spec.Users {
-		env, path := podEffectiveProfile(u)
+		env, path := podEffectiveProfile(u, nil)
 		if len(env) > 0 || len(path) > 0 {
 			return true
 		}
@@ -1448,10 +1457,10 @@ func podSpecHasProfiles(spec *podSpec) bool {
 // podApplyProfiles asks the server to make each user's login shell produce the
 // env and PATH the spec names: the server probes, patches its own block, probes
 // again, and reports what is still missing.
-func podApplyProfiles(cli *client.Client, users []podSpecUser, dryRun bool) []error {
+func podApplyProfiles(cli *client.Client, users []podSpecUser, dirs map[string]map[string]string, dryRun bool) []error {
 	var reqs []podpkg.ProfileUserReq
 	for _, u := range users {
-		env, path := podEffectiveProfile(u)
+		env, path := podEffectiveProfile(u, dirs[u.Name])
 		if strings.TrimSpace(u.Name) == "" || (len(env) == 0 && len(path) == 0) {
 			continue
 		}
@@ -1618,21 +1627,30 @@ func podApplyCheckouts(cli *client.Client, spec *podSpec, dryRun bool) []error {
 // podEffectiveProfile merges what the user block's toolchains derive with the
 // env/path the block names: GOROOT and the toolchain bin directories come first
 // (spec env overrides a derived value of the same name).
-func podEffectiveProfile(u podSpecUser) (env map[string]string, path []string) {
+//
+// dirs maps a tool to the directory the server actually resolved it to (a node
+// series "24" lands in node-v24.22.3-linux-x64): when known it is used, so the
+// derived PATH matches the disk.
+func podEffectiveProfile(u podSpecUser, dirs map[string]string) (env map[string]string, path []string) {
 	env = map[string]string{}
 	for _, tool := range []string{"go", "node"} {
 		version, ok := u.Toolchains[tool]
 		if !ok || version == "" {
 			continue
 		}
-		dir := podToolchainDir(u.Name, tool, version)
-		_ = dir
-		if tool == "go" {
-			env["GOROOT"] = "~/toolchains/go" + podGoSeries(version)
-			path = append(path, "~/toolchains/go"+podGoSeries(version)+"/bin")
-		} else {
-			path = append(path, "~/toolchains/node-"+version+"/bin")
+		dir := ""
+		if dirs != nil {
+			dir = dirs[tool]
 		}
+		if dir == "" {
+			dir = podToolchainDir(u.Name, tool, version)
+		}
+		if tool == "go" {
+			env["GOROOT"] = podFoldHome(dir, u.Name)
+			path = append(path, dir+"/bin")
+			continue
+		}
+		path = append(path, dir+"/bin")
 	}
 	for _, dir := range u.Path {
 		path = appendUniqueString(path, dir)
@@ -1686,7 +1704,7 @@ func podSpecHasToolchains(spec *podSpec) bool {
 // podApplyToolchains asks the server to install each user's toolchains and
 // user-scoped packages. The request names tools and versions; the server
 // resolves them and downloads as that user.
-func podApplyToolchains(cli *client.Client, users []podSpecUser, dryRun bool) []error {
+func podApplyToolchains(cli *client.Client, users []podSpecUser, dryRun bool) (map[string]map[string]string, []error) {
 	var reqs []podpkg.ToolchainUserReq
 	for _, u := range users {
 		if len(u.Toolchains) == 0 && len(u.Packages) == 0 {
@@ -1695,7 +1713,7 @@ func podApplyToolchains(cli *client.Client, users []podSpecUser, dryRun bool) []
 		reqs = append(reqs, podpkg.ToolchainUserReq{Name: u.Name, Toolchains: u.Toolchains, Packages: u.Packages})
 	}
 	if len(reqs) == 0 {
-		return nil
+		return nil, nil
 	}
 	results, failed, err := cli.PodToolchains(podpkg.ToolchainRequest{Apply: true, DryRun: dryRun, Users: reqs},
 		func(ev client.ServerStreamEvent) {
@@ -1704,11 +1722,18 @@ func podApplyToolchains(cli *client.Client, users []podSpecUser, dryRun bool) []
 			}
 		})
 	if err != nil {
-		return []error{fmt.Errorf("toolchains: %w", err)}
+		return nil, []error{fmt.Errorf("toolchains: %w", err)}
 	}
+	dirs := map[string]map[string]string{}
 	var errs []error
 	for _, u := range results {
 		for _, tc := range u.Toolchains {
+			if tc.Dir != "" {
+				if dirs[u.Name] == nil {
+					dirs[u.Name] = map[string]string{}
+				}
+				dirs[u.Name][tc.Tool] = tc.Dir
+			}
 			if !tc.OK {
 				errs = append(errs, fmt.Errorf("user %s: toolchain %s %s is not installed", u.Name, tc.Tool, tc.Requested))
 			}
@@ -1722,7 +1747,7 @@ func podApplyToolchains(cli *client.Client, users []podSpecUser, dryRun bool) []
 	if failed > 0 && len(errs) == 0 {
 		errs = append(errs, fmt.Errorf("%d toolchain item(s) failed", failed))
 	}
-	return errs
+	return dirs, errs
 }
 
 // podApplyInstalls builds each `{cmd, local}` once and uploads it to every user
