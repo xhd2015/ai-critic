@@ -29,7 +29,14 @@ machines, without any git credential.
 
 Actions:
   status        compare history and working tree; reports what differs
-  sync          make the server's checkout match this machine's
+  sync          make the server's checkout match this machine's; it refuses
+                when that would discard work only the server had
+  mirror        make the server's checkout identical to this machine's, always:
+                work that only the server had is backed up first (a
+                gitp2p-backup-<ts> branch plus a worktree in the server's temp
+                dir, with the commands to inspect and restore it). A missing
+                server path is created on the first run. This is the one write
+                action for day-to-day use: nothing to remember, no flag to add
 
 Options:
   --local DIR   checkout to sync (default: the git toplevel of the current
@@ -79,8 +86,10 @@ inspect, diff and restore it.
 
 Exit codes: status 0 identical, 2 different, 1 error.
              sync   0 synced or already in sync, 2 conflict, 1 error.
+             mirror 0 mirrored or already identical, 2 conflict, 1 error.
 
 Examples:
+  remote-agent gitp2p mirror --user modern-go     # this checkout's pod copy = local
   remote-agent gitp2p --local ~/src/ai --remote /work/repos/ai status
   remote-agent gitp2p --local ~/src/ai --remote /work/repos/ai sync
   remote-agent gitp2p --local ~/src/ai --remote /work/repos/ai sync --dry-run
@@ -143,10 +152,14 @@ func parseGitP2PArgs(args []string) (gitP2PArgs, error) {
 		return out, fmt.Errorf("gitp2p needs exactly one action (status or sync); see 'remote-agent gitp2p --help'")
 	}
 	switch rest[0] {
-	case "status", "sync":
+	case "status", "sync", "mirror":
 		out.Action = rest[0]
 	default:
 		return out, fmt.Errorf("unknown gitp2p action %q (want status or sync)", rest[0])
+	}
+	if out.Action == "mirror" {
+		// The whole point of mirror: the destructive half is not a flag.
+		out.Force = true
 	}
 	return out, nil
 }
@@ -188,7 +201,7 @@ func runGitP2P(resolve func() (*client.Client, error), args []string) error {
 	if !parsed.JSON {
 		printTargetLines(parsed)
 	}
-	if parsed.Action == "sync" {
+	if parsed.Action == "sync" || parsed.Action == "mirror" {
 		return runGitP2PSync(cli, parsed)
 	}
 	return runGitP2PStatus(cli, parsed)
@@ -227,7 +240,7 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		Initializer: &httpInitializer{cli: cli, user: parsed.User},
 	})
 	if me, isMapping := err.(*gitp2p.MappingError); isMapping {
-		printMappingError(me)
+		printMappingError(me, verbFor(parsed.Action))
 		return &ExitError{Code: 2}
 	}
 	conflict, isConflict := err.(*gitp2p.ConflictError)
@@ -427,7 +440,8 @@ func (p *syncStagePrinter) onStage(stage string, res gitp2p.SyncResult) {
 		fmt.Printf("mapped   %s\n", mappedLine(res))
 	case "sending":
 		warnBranchMismatch(p.parsed.Local, res.Remote)
-		fmt.Printf("syncing  %s (%s)\n", res.Action, humanBytes(res.Bytes))
+		verb := verbFor(p.parsed.Action)
+		fmt.Printf("%-9s%s (%s)\n", verb.progress, verb.actionText(res.Action), humanBytes(res.Bytes))
 	}
 }
 
@@ -436,7 +450,7 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 	res, err := syncOnce(cli, parsed, syncOnceOptions{quiet: parsed.JSON, stage: pr.onStage})
 	if err != nil {
 		if me, ok := err.(*gitp2p.MappingError); ok {
-			printMappingError(me)
+			printMappingError(me, verbFor(parsed.Action))
 			return &ExitError{Code: 2}
 		}
 		if conflict, ok := err.(*gitp2p.ConflictError); ok {
@@ -468,7 +482,7 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 			State:            res.State,
 			Ahead:            res.Ahead,
 			Behind:           res.Behind,
-			Action:           res.Action,
+			Action:           verbFor(parsed.Action).actionText(res.Action),
 			Bytes:            res.Bytes,
 			Paths:            res.Paths,
 			Noop:             res.Noop,
@@ -493,7 +507,7 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 	// The stage printer and the streaming upload above have already printed
 	// everything that was known while the sync ran; what is left is the verdict.
 	if res.Noop {
-		printStateLine("already in sync", children)
+		printStateLine(verbFor(parsed.Action), verbFor(parsed.Action).noop, children)
 		printTimings(res, parsed)
 		printChildren(children, parsed)
 		return childrenExit(children)
@@ -502,12 +516,12 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		if len(res.Discards) > 0 {
 			fmt.Printf("discard  %d server path(s): %s\n", len(res.Discards), summarise(conflictPaths(res.Discards), 5))
 		}
-		fmt.Printf("dry-run  would send %s (%s)\n", res.Action, humanBytes(res.Bytes))
+		fmt.Printf("dry-run  would send %s (%s)\n", verbFor(parsed.Action).actionText(res.Action), humanBytes(res.Bytes))
 		printTimings(res, parsed)
 		printChildren(children, parsed)
 		return childrenExit(children)
 	}
-	printStateLine("synced", children)
+	printStateLine(verbFor(parsed.Action), verbFor(parsed.Action).done, children)
 	printTimings(res, parsed)
 	printChildren(children, parsed)
 	return childrenExit(children)
@@ -519,8 +533,8 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 func statusChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
 	kids := syncChildren(cli, parsed)
 	for i := range kids {
-		// A dry run has no "synced": say what it would do instead.
-		if kids[i].State == "synced" {
+		// A dry run has no verdict word: say what it would do instead.
+		if childChanged(kids[i].State) {
 			kids[i].State = "differs"
 		}
 	}
@@ -528,12 +542,12 @@ func statusChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
 }
 
 // printStateLine reports the main checkout's verdict. When a child failed, the
-// line says both things at once: the checkout itself is in sync and the command
-// still exits non-zero, which is what a caller needs to know.
-func printStateLine(main string, children []childSync) {
+// line says both things at once: the checkout itself came out clean and the
+// command still exits non-zero.
+func printStateLine(verb g2pVerb, main string, children []childSync) {
 	failed := 0
 	for _, c := range children {
-		if c.State != "synced" && c.State != "in sync" {
+		if !childChanged(c.State) && !childNoop(c.State) && c.State != "differs" {
 			failed++
 		}
 	}
@@ -548,10 +562,10 @@ func printStateLine(main string, children []childSync) {
 func childrenSummary(kids []childSync) string {
 	var inSync, differs, failed int
 	for _, k := range kids {
-		switch k.State {
-		case "in sync":
+		switch {
+		case childNoop(k.State):
 			inSync++
-		case "differs":
+		case k.State == "differs":
 			differs++
 		default:
 			failed++
@@ -585,18 +599,19 @@ func printChildren(children []childSync, parsed gitP2PArgs) {
 			fmt.Fprintf(os.Stderr, "Error: %s: %s\n", c.Rel, c.Detail)
 		}
 	}
+	verb := verbFor(parsed.Action)
 	synced, inSync, failed := 0, 0, 0
 	for _, c := range children {
-		switch c.State {
-		case "synced":
+		switch {
+		case childChanged(c.State):
 			synced++
-		case "in sync":
+		case childNoop(c.State):
 			inSync++
 		default:
 			failed++
 		}
 	}
-	fmt.Printf("state    %d synced, %d already in sync, %d failed (of %d)\n", synced, inSync, failed, len(children))
+	fmt.Printf("state    %d %s, %d %s, %d failed (of %d)\n", synced, verb.stateDone, inSync, verb.noop, failed, len(children))
 }
 
 func effectiveParallel(parsed gitP2PArgs, n int) int {
@@ -695,12 +710,13 @@ func syncChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
 			var outBuf, errBuf bytes.Buffer
 			res, err := syncOnce(cli, child, syncOnceOptions{quiet: true})
 			item := childSync{Rel: rel, Local: child.Local, Remote: child.Remote}
+			verb := verbFor(child.Action)
 			switch {
 			case err == nil && res.Noop:
-				item.State, item.Detail = "in sync", "already in sync"
+				item.State, item.Detail = verb.stateNoop, verb.noop
 			case err == nil:
-				item.State = "synced"
-				item.Detail = fmt.Sprintf("%s (%s)", res.Action, humanBytes(res.Bytes))
+				item.State = verb.stateDone
+				item.Detail = fmt.Sprintf("%s (%s)", verb.actionText(res.Action), humanBytes(res.Bytes))
 				printChildReport(&outBuf, res, child)
 			case isConflictErr(err):
 				item.State, item.Code = "conflict", 2
@@ -759,15 +775,9 @@ func printChildReport(w io.Writer, res gitp2p.SyncResult, parsed gitP2PArgs) {
 	fmt.Fprintf(w, "state    %s\n", syncStateWord(res, parsed))
 }
 
-// syncStateWord is the one word a child reports.
+// syncStateWord is the one word a child reports, in the run's own wording.
 func syncStateWord(res gitp2p.SyncResult, parsed gitP2PArgs) string {
-	if res.Noop {
-		return "already in sync"
-	}
-	if parsed.DryRun {
-		return fmt.Sprintf("would send %s (%s)", res.Action, humanBytes(res.Bytes))
-	}
-	return "synced"
+	return verbFor(parsed.Action).stateWord(res, parsed.DryRun)
 }
 
 // mappedLine describes who owns the remote worktree.
@@ -874,12 +884,12 @@ func rerunCommand(flag string) string {
 
 // printMappingError renders a claim conflict: who holds the remote worktree, who
 // is asking, and the two ways out.
-func printMappingError(err *gitp2p.MappingError) {
+func printMappingError(err *gitp2p.MappingError, verb g2pVerb) {
 	fmt.Fprintf(os.Stderr, "Error: remote worktree is mapped to another checkout\n")
 	for _, line := range err.Detail() {
 		fmt.Fprintf(os.Stderr, "  %s\n", line)
 	}
-	fmt.Fprintf(os.Stderr, "hint: sync somewhere else with --remote <path>, or free this one by deleting its record\n")
+	fmt.Fprintf(os.Stderr, "hint: %s, or free this one by deleting its record\n", verb.mapping)
 	if err.GitDir != "" {
 		fmt.Fprintf(os.Stderr, "      %s/gitp2p.json on the server\n", err.GitDir)
 	} else {

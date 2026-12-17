@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -407,7 +408,7 @@ func TestMappingErrorNamesBothSides(t *testing.T) {
 		Remote: "/work/users/u/Projects/ai-critic",
 		Owner:  &gitp2p.Owner{Source: "/Users/other/ai-critic", Host: "other.local", RecordedAt: "2026-12-15T19:02:11+08:00"},
 		This:   gitp2p.Owner{Source: "/Users/me/ai-critic", Host: "mac.local"},
-	})
+	}, syncVerb)
 	_ = w.Close()
 	os.Stderr = orig
 	_, _ = io.Copy(&buf, r)
@@ -755,19 +756,32 @@ func TestRerunCommand(t *testing.T) {
 // failed child it says both the main result and that the exit code is non-zero.
 func TestPrintStateLine(t *testing.T) {
 	out := captureStdout(t, func() {
-		printStateLine("already in sync", nil)
+		printStateLine(syncVerb, syncVerb.noop, nil)
 	})
 	if out != "state    already in sync\n" {
 		t.Fatalf("no children: %q", out)
 	}
 	out = captureStdout(t, func() {
-		printStateLine("synced", []childSync{
+		printStateLine(syncVerb, syncVerb.done, []childSync{
 			{Rel: "external/a", State: "in sync"},
 			{Rel: "external/b", State: "conflict"},
 		})
 	})
 	if !strings.Contains(out, "main repo synced · 1 of 2 children failed (exit 1)") {
 		t.Fatalf("failed child: %q", out)
+	}
+	// A mirror run says the same thing in its own words: no "sync", no "force".
+	out = captureStdout(t, func() {
+		printStateLine(mirrorVerb, mirrorVerb.done, []childSync{
+			{Rel: "external/a", State: "identical"},
+			{Rel: "external/b", State: "conflict"},
+		})
+	})
+	if !strings.Contains(out, "main repo mirrored · 1 of 2 children failed (exit 1)") {
+		t.Fatalf("mirror failed child: %q", out)
+	}
+	if strings.Contains(strings.ToLower(out), "sync") || strings.Contains(strings.ToLower(out), "force") {
+		t.Fatalf("mirror state line mentions sync/force: %q", out)
 	}
 }
 
@@ -791,4 +805,158 @@ func TestTargetAndConflictsJSON(t *testing.T) {
 	if got := conflictsJSON([]gitp2p.Conflict{{Path: "c", Reason: "remote-only-change"}}); got[0].Kind != "remote-only-change" {
 		t.Fatalf("fallback kind = %+v", got[0])
 	}
+}
+
+// TestMirrorAction: mirror is an action of its own that always carries the
+// forced semantics, so no flag is needed — and none is offered.
+func TestMirrorActionParses(t *testing.T) {
+	parsed, err := parseGitP2PArgs([]string{"mirror", "--user", "modern-go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Action != "mirror" || !parsed.Force {
+		t.Fatalf("parsed = %+v", parsed)
+	}
+	if parsed.User != "modern-go" {
+		t.Fatalf("user = %q", parsed.User)
+	}
+
+	plain, err := parseGitP2PArgs([]string{"sync"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Force {
+		t.Fatal("sync must not force by itself")
+	}
+
+	// Saying it out loud changes nothing: mirror has nothing to get wrong.
+	withFlag, err := parseGitP2PArgs([]string{"mirror", "--force-match-local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !withFlag.Force || withFlag.Action != "mirror" {
+		t.Fatalf("parsed = %+v", withFlag)
+	}
+}
+
+// TestMirrorWordingHasNoFlags: every word a mirror run prints comes from its own
+// verb, so the output never sends a reader looking for a flag.
+func TestMirrorWordingHasNoFlags(t *testing.T) {
+	verb := verbFor("mirror")
+	texts := []string{
+		verb.progress,
+		verb.done, verb.noop, verb.stateDone, verb.stateNoop, verb.mapping,
+		verb.actionText("force+files"), verb.actionText("force+ff+files"),
+		verb.stateWord(gitp2p.SyncResult{Action: "force+files", Bytes: 512}, false),
+		verb.stateWord(gitp2p.SyncResult{Noop: true}, false),
+		verb.stateWord(gitp2p.SyncResult{Action: "force+files", Bytes: 512}, true),
+	}
+	for _, text := range texts {
+		lower := strings.ToLower(text)
+		for _, banned := range []string{"sync", "force"} {
+			if strings.Contains(lower, banned) {
+				t.Fatalf("mirror wording %q mentions %q", text, banned)
+			}
+		}
+	}
+	if got := verb.actionText("force+files"); got != "files" {
+		t.Fatalf("mirror action text = %q", got)
+	}
+	if got := syncVerb.actionText("force+files"); got != "force+files" {
+		t.Fatalf("sync action text = %q, want it unchanged", got)
+	}
+
+	// The stage line itself: label + action.
+	out := captureStdout(t, func() {
+		fmt.Printf("%-9s%s (%s)\n", verb.progress, verb.actionText("force+files"), humanBytes(512))
+	})
+	if strings.Contains(strings.ToLower(out), "sync") || strings.Contains(strings.ToLower(out), "force") {
+		t.Fatalf("mirror stage line = %q", out)
+	}
+
+	// Children summary in mirror wording.
+	children := []childSync{
+		{Rel: "external/a", State: "mirrored"},
+		{Rel: "external/b", State: "identical"},
+	}
+	out = captureStdout(t, func() {
+		printChildren(children, gitP2PArgs{Action: "mirror"})
+	})
+	if strings.Contains(strings.ToLower(out), "sync") || strings.Contains(strings.ToLower(out), "force") {
+		t.Fatalf("mirror children output = %q", out)
+	}
+	if !strings.Contains(out, "1 mirrored, 1 already identical, 0 failed (of 2)") {
+		t.Fatalf("mirror children summary = %q", out)
+	}
+}
+
+// TestMirrorMappingHint: the way out of an ownership conflict says mirror, not
+// sync.
+func TestMirrorMappingHint(t *testing.T) {
+	var buf bytes.Buffer
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	printMappingError(&gitp2p.MappingError{
+		Remote: "/work/users/u/Projects/x",
+		Owner:  &gitp2p.Owner{Source: "/Users/other/x", Host: "other.local"},
+		This:   gitp2p.Owner{Source: "/Users/me/x", Host: "mac.local"},
+	}, mirrorVerb)
+	w.Close()
+	os.Stderr = old
+	_, _ = io.Copy(&buf, r)
+	out := buf.String()
+	if !strings.Contains(out, "hint: mirror somewhere else with --remote <path>") {
+		t.Fatalf("mirror mapping hint = %q", out)
+	}
+	if strings.Contains(strings.ToLower(out), "sync") {
+		t.Fatalf("mirror mapping hint mentions sync: %q", out)
+	}
+}
+
+// TestMirrorHelpText: the mirror entry explains what it does without pointing at
+// sync or a force flag; the sync entry stays for the careful path.
+func TestMirrorHelpText(t *testing.T) {
+	block := helpActionBlock(gitp2pHelp, "mirror")
+	if block == "" {
+		t.Fatalf("the help has no mirror entry:\n%s", gitp2pHelp)
+	}
+	lower := strings.ToLower(block)
+	for _, banned := range []string{"sync", "force"} {
+		if strings.Contains(lower, banned) {
+			t.Fatalf("the mirror help entry mentions %q:\n%s", banned, block)
+		}
+	}
+	if !strings.Contains(block, "identical") {
+		t.Fatalf("the mirror entry does not say what it does:\n%s", block)
+	}
+	// The exit-code table names mirror too.
+	if !strings.Contains(gitp2pHelp, "mirror 0 mirrored or already identical") {
+		t.Fatal("the exit codes do not list mirror")
+	}
+}
+
+// helpActionBlock returns the indented lines of one action entry.
+func helpActionBlock(help, action string) string {
+	lines := strings.Split(help, "\n")
+	var out []string
+	collecting := false
+	for _, line := range lines {
+		if strings.HasPrefix(line, "  "+action+" ") {
+			collecting = true
+			out = append(out, line)
+			continue
+		}
+		if collecting {
+			if strings.HasPrefix(line, "  ") && strings.HasPrefix(strings.TrimLeft(line, " "), "") && len(line)-len(strings.TrimLeft(line, " ")) > 4 {
+				out = append(out, line)
+				continue
+			}
+			break
+		}
+	}
+	return strings.Join(out, "\n")
 }
