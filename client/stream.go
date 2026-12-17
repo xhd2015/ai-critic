@@ -11,6 +11,16 @@ import (
 )
 
 // StreamEvent is one decoded SSE JSON payload from a streaming endpoint.
+// IsKeepaliveEvent reports whether a frame exists only to keep the connection
+// alive (an SSE progress frame with status "keepalive", or an NDJSON heartbeat).
+// Callers never see these.
+func IsKeepaliveEvent(ev StreamEvent) bool {
+	if ev.Type == "heartbeat" || ev.Type == "keepalive" {
+		return true
+	}
+	return ev.Type == "progress" && ev.Status == "keepalive"
+}
+
 type StreamEvent struct {
 	Type         string
 	Message      string
@@ -113,6 +123,11 @@ func (c *Client) consumeStream(method, path string, body any, onEvent func(Strea
 		ev, raw, err := decodeStreamEvent(payload)
 		if err != nil {
 			return fmt.Errorf("decode stream event: %w", err)
+		}
+		if IsKeepaliveEvent(ev) {
+			// A keepalive only keeps the connection alive between real frames; it is
+			// not something a caller can act on, so it never reaches one.
+			continue
 		}
 		if onEvent != nil {
 			if err := onEvent(ev, raw); err != nil {

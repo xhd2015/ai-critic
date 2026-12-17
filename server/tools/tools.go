@@ -301,6 +301,21 @@ var requiredTools = []toolDef{
 		installWindows: "Already included with node - install node instead",
 	},
 	{
+		name:        "pnpm",
+		category:    CategoryLanguage,
+		description: "Fast, disk space efficient package manager",
+		purpose:     "Install monorepo dependencies (pnpm-lock.yaml, workspaces)",
+		docURL:      "https://pnpm.io/",
+		versionCmd:  []string{"pnpm", "--version"},
+		installMacOS: []string{
+			"npm install -g pnpm",
+		},
+		installLinux: []string{
+			"npm install -g pnpm",
+		},
+		installWindows: "npm install -g pnpm",
+	},
+	{
 		name:        "python3",
 		category:    CategoryLanguage,
 		description: "Python 3 programming language",

@@ -111,6 +111,9 @@ func (c *Client) Exec(req ExecRequest, handler ExecHandler) (int, error) {
 		if err := json.Unmarshal(line, &ev); err != nil {
 			return 0, fmt.Errorf("exec: decode event: %w", err)
 		}
+		if ev.Type == "keepalive" || ev.Type == "heartbeat" {
+			continue // holds the connection open; the caller has nothing to do with it
+		}
 		if handler != nil {
 			handler(ev)
 		}

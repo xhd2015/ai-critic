@@ -57,6 +57,7 @@ import (
 	servergomod "github.com/xhd2015/ai-critic/server/gomod"
 	serverhostmon "github.com/xhd2015/ai-critic/server/hostmon"
 	serverhostsvc "github.com/xhd2015/ai-critic/server/hostservices"
+	"github.com/xhd2015/ai-critic/server/idlestream"
 	"github.com/xhd2015/ai-critic/server/install"
 	"github.com/xhd2015/ai-critic/server/keepalive"
 	"github.com/xhd2015/ai-critic/server/localadhoc"
@@ -233,10 +234,16 @@ func Serve(port int, dev bool) error {
 		handler = wrapQuickTestHandler(handler)
 	}
 
+	// The write deadline is an idle deadline, not a total one: a streaming response
+	// stays alive as long as it writes something (an SSE stream gets a keepalive
+	// frame when it is silent), and is given up on only after a whole silent window.
+	// A fixed WriteTimeout used to cut any exec or stream at five minutes.
+	handler = idlestream.Wrap(handler, idlestream.IdleWriteTimeout, idlestream.KeepaliveInterval)
+
 	server := &http.Server{
 		Addr:              fmt.Sprintf(":%d", port),
 		ReadHeaderTimeout: 30 * time.Second, // headers only; body reads (chunk upload) must not share a 30s cap
-		WriteTimeout:      5 * time.Minute,  // Long timeout for SSE streaming
+		IdleTimeout:       2 * time.Minute,  // keep-alive connections between requests
 		Handler:           handler,
 	}
 

@@ -45,7 +45,7 @@ Examples:
 const toolsCommonUsage = `Usage: %s tools common <action> [--json] [--dry-run]
 
 Actions:
-  list      which of the 18 common tools are installed (default)
+  list      which of the common tools are installed (default)
   install   install the missing ones, as the server user
 
 Options:

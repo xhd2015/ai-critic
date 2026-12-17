@@ -10,7 +10,7 @@ import (
 func TestCommonToolNames(t *testing.T) {
 	want := []string{
 		"git", "curl", "ssh", "tar",
-		"go", "node", "npm", "python3",
+		"go", "node", "npm", "pnpm", "python3",
 		"jq", "fzf", "rg", "vim",
 		"kool",
 		"lsof",

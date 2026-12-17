@@ -99,6 +99,14 @@ type ServerStreamEvent struct {
 	Raw map[string]any `json:"-"`
 }
 
+// isKeepaliveStreamEvent reports a frame that only holds the connection open.
+func isKeepaliveStreamEvent(ev ServerStreamEvent) bool {
+	if ev.Type == "keepalive" || ev.Type == "heartbeat" {
+		return true
+	}
+	return ev.Type == "progress" && ev.Status == "keepalive"
+}
+
 type BuildNextResult struct {
 	BinaryPath  string
 	BinaryName  string
@@ -430,6 +438,9 @@ func (c *Client) postSSEJSON(path string, body any, handler func(ServerStreamEve
 		if err := json.Unmarshal([]byte(payload), &ev.Raw); err != nil {
 			return fmt.Errorf("decode stream event: %w", err)
 		}
+		if isKeepaliveStreamEvent(ev) {
+			continue
+		}
 		if handler != nil {
 			handler(ev)
 		}
@@ -513,6 +524,9 @@ func (c *Client) streamSSERequest(req *http.Request, handler func(ServerStreamEv
 		}
 		if err := json.Unmarshal([]byte(payload), &ev.Raw); err != nil {
 			return nil, fmt.Errorf("decode stream event: %w", err)
+		}
+		if isKeepaliveStreamEvent(ev) {
+			continue
 		}
 		if handler != nil {
 			handler(ev)
