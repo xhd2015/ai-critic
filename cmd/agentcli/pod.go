@@ -1,0 +1,1228 @@
+package agentcli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/xhd2015/ai-critic/client"
+	"github.com/xhd2015/ai-critic/cmd/agentcli/streamcmd"
+	"github.com/xhd2015/ai-critic/server/tools"
+	lessflags "github.com/xhd2015/less-flags"
+)
+
+const (
+	podManifestVersion = 1
+	podSpecKind        = "work.dev/spec"
+	podStateKind       = "work.dev/state"
+	podSpecFile        = "pod-spec.json"
+	podStateFile       = "pod-state.json"
+	podStateBackupBase = "pod-state"
+)
+
+func podHelp() string {
+	name := active.Name
+	if name == "" {
+		name = "remote-agent"
+	}
+	return fmt.Sprintf(`Usage: %s pod <action> [options]
+
+The desired state of this server: who may work on it, which tools it has, and
+which checkouts gitp2p mirrors into it. Two files under the server's data
+directory, one writer each:
+
+  spec   <data>/servers/<server-id>/pod-spec.json    you write it (commit it)
+  state  <data>/servers/<server-id>/pod-state.json   'pod pull' refreshes it
+
+Actions:
+  show     compare the spec with the state; --json prints both as one document
+  pull     re-collect the state from the server; --backup keeps a timestamped copy
+  apply    converge the server to the spec: server, users, tools, checkouts, verify
+  init     draft a spec from the state
+
+Options:
+  --spec PATH     use another spec file (show, apply)
+  --out PATH      (init) write the draft here
+  --force         (init) overwrite an existing spec
+  --backup [DIR]  (pull) also keep a timestamped copy, pruned after --keep
+  --keep DUR      retention for --backup (default 168h)
+  --dry-run       (apply) print the plan, change nothing
+  --json          one JSON document
+  -h, --help      Show this help
+`, name)
+}
+
+// podSpec is the part a person writes: what the server should be.
+type podSpec struct {
+	Version   int               `json:"version"`
+	Kind      string            `json:"kind,omitempty"`
+	Name      string            `json:"name,omitempty"`
+	Server    *podSpecServer    `json:"server,omitempty"`
+	Users     []podSpecUser     `json:"users,omitempty"`
+	Tools     *podSpecTools     `json:"tools,omitempty"`
+	Checkouts []podSpecCheckout `json:"checkouts,omitempty"`
+}
+
+type podSpecServer struct {
+	Source string `json:"source,omitempty"`
+	Ref    string `json:"ref,omitempty"`
+}
+
+type podSpecUser struct {
+	Name   string   `json:"name"`
+	Groups []string `json:"groups,omitempty"`
+	Shell  string   `json:"shell,omitempty"`
+}
+
+type podSpecTools struct {
+	Common bool                `json:"common,omitempty"`
+	Extra  []string            `json:"extra,omitempty"`
+	Custom []podSpecCustomTool `json:"custom,omitempty"`
+}
+
+type podSpecCustomTool struct {
+	Name    string `json:"name"`
+	Check   string `json:"check"`
+	Install string `json:"install"`
+}
+
+type podSpecCheckout struct {
+	Local    string `json:"local"`
+	User     string `json:"user,omitempty"`
+	Remote   string `json:"remote,omitempty"`
+	Children *bool  `json:"children,omitempty"`
+}
+
+func (c podSpecCheckout) mirrorChildren() bool {
+	return c.Children == nil || *c.Children
+}
+
+// podState is the part the server reports: what it is now. It is collected, never
+// edited by hand, and can be rebuilt at any time with 'pod pull'.
+type podState struct {
+	Version     int                `json:"version"`
+	Kind        string             `json:"kind,omitempty"`
+	CollectedAt string             `json:"collected_at"`
+	DurationMS  int64              `json:"duration_ms,omitempty"`
+	Server      podStateServer     `json:"server"`
+	OS          json.RawMessage    `json:"os,omitempty"`
+	Users       []podStateUser     `json:"users,omitempty"`
+	Tools       podStateTools      `json:"tools"`
+	Repos       json.RawMessage    `json:"repos,omitempty"`
+	Worktrees   json.RawMessage    `json:"worktrees,omitempty"`
+	Checkouts   []podStateCheckout `json:"checkouts,omitempty"`
+	Cron        []podStateCron     `json:"cron,omitempty"`
+	Summary     podStateSummary    `json:"summary"`
+}
+
+type podStateServer struct {
+	ID  string `json:"id"`
+	URL string `json:"url,omitempty"`
+}
+
+type podStateUser struct {
+	Name    string   `json:"name"`
+	UID     int      `json:"uid,omitempty"`
+	Home    string   `json:"home,omitempty"`
+	Shell   string   `json:"shell,omitempty"`
+	Tools   []string `json:"tools,omitempty"`
+	Missing []string `json:"missing,omitempty"`
+}
+
+type podStateTools struct {
+	Common podStateCommonTools `json:"common"`
+}
+
+type podStateCommonTools struct {
+	Installed int      `json:"installed"`
+	Missing   []string `json:"missing,omitempty"`
+}
+
+type podStateCheckout struct {
+	Local      string `json:"local"`
+	User       string `json:"user,omitempty"`
+	Remote     string `json:"remote"`
+	Repo       string `json:"repo,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	Head       string `json:"head,omitempty"`
+	Nested     bool   `json:"nested,omitempty"`
+	Parent     string `json:"parent,omitempty"`
+	Host       string `json:"host,omitempty"`
+	RecordedAt string `json:"recorded_at,omitempty"`
+}
+
+type podStateCron struct {
+	Name     string `json:"name"`
+	Schedule string `json:"schedule,omitempty"`
+	Enabled  bool   `json:"enabled"`
+}
+
+type podStateSummary struct {
+	Users        int `json:"users"`
+	Repos        int `json:"repos"`
+	Worktrees    int `json:"worktrees"`
+	Checkouts    int `json:"checkouts"`
+	CheckoutsTop int `json:"checkouts_top_level"`
+	Common       int `json:"common_tools"`
+	Missing      int `json:"missing_tools"`
+}
+
+// ---- paths ------------------------------------------------------------------
+
+// podDir answers the directory a server's pod documents live in: the same
+// <data>/servers/<server-id> that info --save uses, under whichever data dir the
+// host named (~/.ai-critic for remote-agent, ~/.devnet for devnet).
+func podDir(cli *client.Client) (string, error) {
+	dataDir := infoDataDir()
+	if dataDir == "" {
+		return "", fmt.Errorf("cannot resolve the data directory (set HOME)")
+	}
+	id := infoServerID(cli.Server)
+	if id == "" {
+		return "", fmt.Errorf("cannot derive a server id from %q", cli.Server)
+	}
+	return filepath.Join(dataDir, "servers", id), nil
+}
+
+func podSpecPath(dir, override string) string {
+	if override != "" {
+		return expandHome(override)
+	}
+	return filepath.Join(dir, podSpecFile)
+}
+
+func loadPodSpec(path string) (*podSpec, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("no spec at %s; run '%s pod init' to draft one from the server, or write it by hand", path, active.Name)
+		}
+		return nil, fmt.Errorf("read spec %s: %w", path, err)
+	}
+	var spec podSpec
+	if err := json.Unmarshal(data, &spec); err != nil {
+		return nil, fmt.Errorf("parse spec %s: %w", path, err)
+	}
+	if spec.Version != podManifestVersion {
+		return nil, fmt.Errorf("%s: unsupported spec version %d (want %d)", path, spec.Version, podManifestVersion)
+	}
+	if spec.Kind != "" && spec.Kind != podSpecKind {
+		return nil, fmt.Errorf("%s: kind = %q, want %q", path, spec.Kind, podSpecKind)
+	}
+	return &spec, nil
+}
+
+func loadPodState(path string) (*podState, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("no state at %s; run '%s pod pull' to collect it", path, active.Name)
+		}
+		return nil, fmt.Errorf("read state %s: %w", path, err)
+	}
+	var st podState
+	if err := json.Unmarshal(data, &st); err != nil {
+		return nil, fmt.Errorf("parse state %s: %w", path, err)
+	}
+	if st.Version != podManifestVersion {
+		return nil, fmt.Errorf("%s: unsupported state version %d (want %d)", path, st.Version, podManifestVersion)
+	}
+	if st.Kind != "" && st.Kind != podStateKind {
+		return nil, fmt.Errorf("%s: kind = %q, want %q", path, st.Kind, podStateKind)
+	}
+	return &st, nil
+}
+
+func writePodJSON(path string, v any) ([]byte, error) {
+	encoded, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	encoded = append(encoded, '\n')
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	if err := writeFileAtomic(path, encoded); err != nil {
+		return nil, err
+	}
+	return encoded, nil
+}
+
+// ---- collecting the state ---------------------------------------------------
+
+// podInfoAllDoc is the shape of the info all document, narrowed to what the state
+// needs; the untouched parts (os, repos, worktrees) travel as raw JSON.
+type podInfoAllDoc struct {
+	CollectedAt string          `json:"collected_at"`
+	DurationMS  int64           `json:"duration_ms"`
+	OS          json.RawMessage `json:"os"`
+	Repos       json.RawMessage `json:"repos"`
+	Worktrees   json.RawMessage `json:"worktrees"`
+	Tools       json.RawMessage `json:"tools"`
+}
+
+type podInfoWorktrees struct {
+	Repos []podInfoWorktreeRepo `json:"repos"`
+}
+
+type podInfoWorktreeRepo struct {
+	Name      string            `json:"name"`
+	Origin    string            `json:"origin,omitempty"`
+	Path      string            `json:"path,omitempty"`
+	CreatedAt string            `json:"created_at,omitempty"`
+	Worktrees []podInfoWorktree `json:"worktrees"`
+}
+
+type podInfoWorktree struct {
+	Path   string        `json:"path"`
+	Bare   bool          `json:"bare,omitempty"`
+	Branch string        `json:"branch,omitempty"`
+	Head   string        `json:"head,omitempty"`
+	Owner  *podInfoOwner `json:"owner,omitempty"`
+}
+
+type podInfoOwner struct {
+	Source     string `json:"source,omitempty"`
+	Host       string `json:"host,omitempty"`
+	User       string `json:"user,omitempty"`
+	RecordedAt string `json:"recorded_at,omitempty"`
+}
+
+type podInfoTools struct {
+	Scopes []podInfoToolScope `json:"scopes"`
+}
+
+type podInfoToolScope struct {
+	User    string            `json:"user"`
+	UID     int               `json:"uid"`
+	Home    string            `json:"home"`
+	Shell   string            `json:"shell"`
+	Tools   []podInfoUserTool `json:"tools"`
+	Missing []string          `json:"missing"`
+}
+
+type podInfoUserTool struct {
+	Name    string `json:"name"`
+	Version string `json:"version,omitempty"`
+	Path    string `json:"path,omitempty"`
+}
+
+// podCollectInfoAll streams the info all document and returns it as JSON. It
+// prints nothing: the state is data, not a report.
+func podCollectInfoAll(cli *client.Client) ([]byte, error) {
+	var doc []byte
+	err := streamcmd.Run(func() (*client.Client, error) { return cli, nil }, streamcmd.Spec{
+		Method: http.MethodPost,
+		Path:   "/api/remote-agent/info/all/stream",
+		Body:   map[string]any{},
+		After: func(done map[string]any) error {
+			encoded, err := json.Marshal(infoDocument(done))
+			if err != nil {
+				return err
+			}
+			doc = encoded
+			return nil
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(doc) == 0 {
+		return nil, fmt.Errorf("info all returned no document")
+	}
+	return doc, nil
+}
+
+// podCollectState builds the state document: the info all parts plus the common
+// tools, the cron tasks, and the checkouts derived from the worktree owners.
+func podCollectState(cli *client.Client) (*podState, error) {
+	started := time.Now()
+	raw, err := podCollectInfoAll(cli)
+	if err != nil {
+		return nil, err
+	}
+	var doc podInfoAllDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("parse info all: %w", err)
+	}
+	st := &podState{
+		Version:     podManifestVersion,
+		Kind:        podStateKind,
+		CollectedAt: time.Now().Format(time.RFC3339),
+		Server:      podStateServer{ID: infoServerID(cli.Server), URL: cli.Server},
+		OS:          doc.OS,
+		Repos:       doc.Repos,
+		Worktrees:   doc.Worktrees,
+	}
+
+	var toolsDoc podInfoTools
+	if len(doc.Tools) > 0 {
+		_ = json.Unmarshal(doc.Tools, &toolsDoc)
+	}
+	for _, scope := range toolsDoc.Scopes {
+		u := podStateUser{Name: scope.User, UID: scope.UID, Home: scope.Home, Shell: scope.Shell, Missing: scope.Missing}
+		u.Tools = make([]string, 0, len(scope.Tools))
+		for _, t := range scope.Tools {
+			u.Tools = append(u.Tools, t.Name)
+		}
+		st.Users = append(st.Users, u)
+	}
+
+	if resp, err := cli.GetTools(); err == nil {
+		st.Tools.Common = podCommonToolsFrom(resp.Tools)
+	}
+
+	if tasks, err := cli.ListCronTasks(); err == nil {
+		for _, t := range tasks {
+			schedule := t.Interval
+			if schedule == "" {
+				schedule = t.CronExpr
+			}
+			st.Cron = append(st.Cron, podStateCron{Name: t.Name, Schedule: schedule, Enabled: t.Enabled})
+		}
+	}
+
+	var wts podInfoWorktrees
+	if len(doc.Worktrees) > 0 {
+		_ = json.Unmarshal(doc.Worktrees, &wts)
+	}
+	st.Checkouts = podCheckoutsFrom(wts)
+
+	st.Summary = podSummaryOf(st)
+	st.DurationMS = time.Since(started).Milliseconds()
+	return st, nil
+}
+
+// podCommonToolsFrom counts the common tools of the server's tool catalog and
+// names the missing ones.
+func podCommonToolsFrom(list []tools.ToolInfo) podStateCommonTools {
+	var out podStateCommonTools
+	for _, t := range list {
+		if !tools.IsCommonTool(t.Name) {
+			continue
+		}
+		if t.Installed {
+			out.Installed++
+			continue
+		}
+		out.Missing = append(out.Missing, t.Name)
+	}
+	sort.Strings(out.Missing)
+	return out
+}
+
+// podCheckoutsFrom pairs each owned worktree with the Mac checkout that owns it
+// (owner.source), and marks the ones that live inside another checkout.
+func podCheckoutsFrom(wts podInfoWorktrees) []podStateCheckout {
+	var raw []podStateCheckout
+	for _, repo := range wts.Repos {
+		for _, wt := range repo.Worktrees {
+			if wt.Bare || wt.Owner == nil || wt.Owner.Source == "" {
+				continue
+			}
+			user := wt.Owner.User
+			if user == "" {
+				user = podUserFromPath(wt.Path)
+			}
+			raw = append(raw, podStateCheckout{
+				Local:      wt.Owner.Source,
+				User:       user,
+				Remote:     wt.Path,
+				Repo:       repo.Name,
+				Branch:     wt.Branch,
+				Head:       wt.Head,
+				Host:       wt.Owner.Host,
+				RecordedAt: wt.Owner.RecordedAt,
+			})
+		}
+	}
+	sort.Slice(raw, func(i, j int) bool {
+		if raw[i].Local != raw[j].Local {
+			return raw[i].Local < raw[j].Local
+		}
+		return raw[i].Remote < raw[j].Remote
+	})
+	for i := range raw {
+		best := -1
+		for j := range raw {
+			if i == j {
+				continue
+			}
+			parentDir := strings.TrimSuffix(raw[j].Remote, "/") + "/"
+			if strings.HasPrefix(raw[i].Remote, parentDir) {
+				if best < 0 || len(raw[j].Remote) > len(raw[best].Remote) {
+					best = j
+				}
+			}
+		}
+		if best >= 0 {
+			raw[i].Nested = true
+			raw[i].Parent = raw[best].Local
+		}
+	}
+	return raw
+}
+
+// podUserFromPath reads the user out of /work/users/<user>/...; "" otherwise.
+func podUserFromPath(p string) string {
+	const prefix = "/work/users/"
+	if !strings.HasPrefix(p, prefix) {
+		return ""
+	}
+	rest := strings.TrimPrefix(p, prefix)
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		return rest[:i]
+	}
+	return rest
+}
+
+func podSummaryOf(st *podState) podStateSummary {
+	summary := podStateSummary{
+		Users:     len(st.Users),
+		Checkouts: len(st.Checkouts),
+		Common:    st.Tools.Common.Installed,
+		Missing:   len(st.Tools.Common.Missing),
+	}
+	for _, c := range st.Checkouts {
+		if c.Nested {
+			continue
+		}
+		summary.CheckoutsTop = summary.CheckoutsTop + 1
+	}
+	var wts podInfoWorktrees
+	if len(st.Worktrees) > 0 {
+		_ = json.Unmarshal(st.Worktrees, &wts)
+	}
+	summary.Repos = len(wts.Repos)
+	for _, repo := range wts.Repos {
+		for _, wt := range repo.Worktrees {
+			if !wt.Bare {
+				summary.Worktrees++
+			}
+		}
+	}
+	return summary
+}
+
+// ---- comparing spec and state ----------------------------------------------
+
+// podFindings is what the spec asks for and the server does not have, grouped the
+// way the apply steps run.
+type podFindings struct {
+	Users     []string
+	Tools     []string
+	Checkouts []string
+}
+
+func (f podFindings) all() []string {
+	var out []string
+	out = append(out, f.Users...)
+	out = append(out, f.Tools...)
+	out = append(out, f.Checkouts...)
+	return out
+}
+
+func podCompare(cli *client.Client, spec *podSpec, st *podState) (podFindings, error) {
+	var f podFindings
+	stateUsers := map[string]bool{}
+	for _, u := range st.Users {
+		stateUsers[u.Name] = true
+	}
+	specUsers := map[string]bool{}
+	for _, u := range spec.Users {
+		if u.Name == "root" {
+			continue // root is always there; naming it is not a requirement
+		}
+		specUsers[u.Name] = true
+		if !stateUsers[u.Name] {
+			f.Users = append(f.Users, fmt.Sprintf("user %q is missing", u.Name))
+		}
+	}
+	for _, u := range st.Users {
+		if u.Name == "root" || specUsers[u.Name] {
+			continue
+		}
+		f.Users = append(f.Users, fmt.Sprintf("user %q is not in the spec", u.Name))
+	}
+
+	if spec.Tools != nil {
+		if spec.Tools.Common {
+			for _, name := range st.Tools.Common.Missing {
+				f.Tools = append(f.Tools, fmt.Sprintf("common tool %q is not installed", name))
+			}
+		}
+		live, err := podLiveToolsByName(cli)
+		if err != nil {
+			return f, err
+		}
+		for _, name := range spec.Tools.Extra {
+			t, known := live[name]
+			if !known {
+				f.Tools = append(f.Tools, fmt.Sprintf("extra tool %q is not in the server's tool catalog", name))
+				continue
+			}
+			if !t.Installed {
+				f.Tools = append(f.Tools, fmt.Sprintf("extra tool %q is not installed", name))
+			}
+		}
+		for _, c := range spec.Tools.Custom {
+			ok, err := podCommandOK(cli, c.Check)
+			if err != nil {
+				return f, err
+			}
+			if !ok {
+				f.Tools = append(f.Tools, fmt.Sprintf("custom tool %q is not installed (check: %s)", c.Name, c.Check))
+			}
+		}
+	}
+
+	f.Checkouts = podCompareCheckouts(spec, st)
+	return f, nil
+}
+
+func podLiveToolsByName(cli *client.Client) (map[string]tools.ToolInfo, error) {
+	resp, err := cli.GetTools()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]tools.ToolInfo, len(resp.Tools))
+	for _, t := range resp.Tools {
+		out[t.Name] = t
+	}
+	return out, nil
+}
+
+// podCompareCheckouts lines the spec's checkouts up with the state's. Nested
+// state checkouts are covered by their parent's "children" (the default); a
+// parent with children:false is compared on its own.
+func podCompareCheckouts(spec *podSpec, st *podState) []string {
+	var out []string
+	byLocal := map[string]podStateCheckout{}
+	for _, c := range st.Checkouts {
+		if c.Nested {
+			continue
+		}
+		byLocal[c.Local] = c
+	}
+	specLocal := map[string]bool{}
+	for _, c := range spec.Checkouts {
+		local := expandHome(c.Local)
+		specLocal[local] = true
+		got, ok := byLocal[local]
+		if !ok {
+			out = append(out, fmt.Sprintf("checkout %q is not mirrored", c.Local))
+			continue
+		}
+		if c.User != "" && got.User != "" && got.User != c.User {
+			out = append(out, fmt.Sprintf("checkout %q is owned by %q, the spec says %q", c.Local, got.User, c.User))
+		}
+	}
+	for local := range byLocal {
+		if !specLocal[local] {
+			out = append(out, fmt.Sprintf("checkout %q is not in the spec", local))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ---- commands ----------------------------------------------------------------
+
+func runPod(resolve func() (*client.Client, error), args []string) error {
+	if len(args) == 0 {
+		fmt.Print(podHelp())
+		return nil
+	}
+	action := args[0]
+	switch action {
+	case "-h", "--help", "help":
+		fmt.Print(podHelp())
+		return nil
+	}
+	rest := args[1:]
+	switch action {
+	case "show":
+		return runPodShow(resolve, rest)
+	case "pull":
+		return runPodPull(resolve, rest)
+	case "apply":
+		return runPodApply(resolve, rest)
+	case "init":
+		return runPodInit(resolve, rest)
+	default:
+		return fmt.Errorf("unknown pod action %q (want show, pull, apply or init); see '%s pod -h'", action, active.Name)
+	}
+}
+
+func runPodShow(resolve func() (*client.Client, error), args []string) error {
+	var jsonOut bool
+	var specFlag string
+	rest, err := lessflags.
+		Bool("--json", &jsonOut).
+		String("--spec", &specFlag).
+		HelpFunc("-h,--help", func() { fmt.Print(podHelp()) }).
+		HelpNoExit().
+		Parse(args)
+	if err != nil {
+		if errors.Is(err, lessflags.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if len(rest) > 0 {
+		return fmt.Errorf("pod show takes no positional arguments, got %v; see '%s pod -h'", rest, active.Name)
+	}
+	cli, err := resolve()
+	if err != nil {
+		return err
+	}
+	dir, err := podDir(cli)
+	if err != nil {
+		return err
+	}
+	specFile := podSpecPath(dir, specFlag)
+	stateFile := filepath.Join(dir, podStateFile)
+	spec, err := loadPodSpec(specFile)
+	if err != nil {
+		return err
+	}
+	st, err := loadPodState(stateFile)
+	if err != nil {
+		return err
+	}
+	findings, err := podCompare(cli, spec, st)
+	if err != nil {
+		return err
+	}
+	if jsonOut {
+		return printJSONValue(map[string]any{
+			"version":  podManifestVersion,
+			"spec":     spec,
+			"observed": st,
+			"drift":    findings.all(),
+		})
+	}
+	fmt.Printf("spec     %s (%d users, %d checkouts)\n", specFile, len(spec.Users), len(spec.Checkouts))
+	fmt.Printf("state    %s (collected %s, server %s)\n", stateFile, st.CollectedAt, st.Server.ID)
+	podPrintGroup(stdoutWriter(), "users", findings.Users)
+	podPrintGroup(stdoutWriter(), "tools", findings.Tools)
+	podPrintGroup(stdoutWriter(), "checkouts", findings.Checkouts)
+	all := findings.all()
+	if len(all) == 0 {
+		fmt.Println("drift    none")
+		return nil
+	}
+	fmt.Printf("drift    %d finding(s)\n", len(all))
+	for _, line := range all {
+		fmt.Printf("  %s\n", line)
+	}
+	return nil
+}
+
+func stdoutWriter() io.Writer { return os.Stdout }
+
+func podPrintGroup(w io.Writer, label string, findings []string) {
+	if len(findings) == 0 {
+		fmt.Fprintf(w, "%-8s ok\n", label)
+		return
+	}
+	fmt.Fprintf(w, "%-8s %d finding(s)\n", label, len(findings))
+}
+
+func runPodPull(resolve func() (*client.Client, error), args []string) error {
+	var jsonOut bool
+	var backup *[]string
+	var keep string
+	rest, err := lessflags.
+		Bool("--json", &jsonOut).
+		Varargs("--backup", &backup).
+		String("--keep", &keep).
+		HelpFunc("-h,--help", func() { fmt.Print(podHelp()) }).
+		HelpNoExit().
+		Parse(args)
+	if err != nil {
+		if errors.Is(err, lessflags.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if len(rest) > 0 {
+		return fmt.Errorf("pod pull takes no positional arguments, got %v; see '%s pod -h'", rest, active.Name)
+	}
+	if len(infoSavePaths(backup)) > 1 {
+		return fmt.Errorf("--backup takes at most one directory (got %d)", len(infoSavePaths(backup)))
+	}
+	keepDur, err := infoKeepDuration(keep, backup != nil)
+	if err != nil {
+		return err
+	}
+	cli, err := resolve()
+	if err != nil {
+		return err
+	}
+	dir, err := podDir(cli)
+	if err != nil {
+		return err
+	}
+	started := time.Now()
+	st, err := podCollectState(cli)
+	if err != nil {
+		return err
+	}
+	stateFile := filepath.Join(dir, podStateFile)
+	encoded, size, err := podWriteState(stateFile, st)
+	if err != nil {
+		return err
+	}
+	if !jsonOut {
+		fmt.Printf("collected  %s in %s  %s\n", humanBytes(int64(size)), time.Since(started).Round(time.Millisecond), stateFile)
+	}
+	if backup != nil {
+		now := infoNow()
+		backupDir := dir
+		if paths := infoSavePaths(backup); len(paths) == 1 {
+			backupDir = expandHome(paths[0])
+		}
+		path := filepath.Join(backupDir, podStateBackupBase+"-"+now.Format("2006-01-02-15-04-05")+".json")
+		if err := os.MkdirAll(backupDir, 0o755); err != nil {
+			return err
+		}
+		if err := writeFileAtomic(path, encoded); err != nil {
+			return fmt.Errorf("backup %s: %w", path, err)
+		}
+		kept, pruned, err := pruneBackups(backupDir, podStateBackupBase, keepDur, now)
+		if err != nil {
+			return fmt.Errorf("prune %s: %w", backupDir, err)
+		}
+		if !jsonOut {
+			fmt.Printf("backup     %s  (kept %d, pruned %d)\n", path, kept, pruned)
+		}
+	}
+	if jsonOut {
+		fmt.Println(string(encoded))
+	}
+	return nil
+}
+
+// podWriteState writes the state document atomically and answers the bytes so a
+// backup copy is the exact same content.
+func podWriteState(path string, st *podState) (encoded []byte, size int, err error) {
+	encoded, err = json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return nil, 0, err
+	}
+	encoded = append(encoded, '\n')
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, 0, err
+	}
+	if err := writeFileAtomic(path, encoded); err != nil {
+		return nil, 0, fmt.Errorf("write %s: %w", path, err)
+	}
+	return encoded, len(encoded), nil
+}
+
+func runPodInit(resolve func() (*client.Client, error), args []string) error {
+	var outFlag string
+	var force bool
+	rest, err := lessflags.
+		String("--out", &outFlag).
+		Bool("--force", &force).
+		HelpFunc("-h,--help", func() { fmt.Print(podHelp()) }).
+		HelpNoExit().
+		Parse(args)
+	if err != nil {
+		if errors.Is(err, lessflags.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if len(rest) > 0 {
+		return fmt.Errorf("pod init takes no positional arguments, got %v; see '%s pod -h'", rest, active.Name)
+	}
+	cli, err := resolve()
+	if err != nil {
+		return err
+	}
+	dir, err := podDir(cli)
+	if err != nil {
+		return err
+	}
+	st, err := loadPodState(filepath.Join(dir, podStateFile))
+	if err != nil {
+		return err
+	}
+	out := filepath.Join(dir, podSpecFile)
+	if outFlag != "" {
+		out = expandHome(outFlag)
+	}
+	if _, statErr := os.Stat(out); statErr == nil && !force {
+		return fmt.Errorf("%s already exists; pass --out PATH or --force to write the draft elsewhere", out)
+	}
+	spec := podSpecFromState(st)
+	if _, err := writePodJSON(out, spec); err != nil {
+		return err
+	}
+	fmt.Printf("wrote %s: %d users, %d common tools, %d checkouts\n", out, len(spec.Users), len(tools.CommonToolNames()), len(spec.Checkouts))
+	return nil
+}
+
+// podSpecFromState drafts a spec from what the server has: the users it has, the
+// common tool set, and the checkouts its worktrees are owned by (nested ones are
+// covered by their parent and left out).
+func podSpecFromState(st *podState) *podSpec {
+	spec := &podSpec{
+		Version: podManifestVersion,
+		Kind:    podSpecKind,
+		Name:    "work.dev",
+		Tools:   &podSpecTools{Common: true},
+	}
+	for _, u := range st.Users {
+		if u.Name == "" || u.Name == "root" {
+			continue
+		}
+		spec.Users = append(spec.Users, podSpecUser{Name: u.Name, Groups: []string{"dev"}})
+	}
+	for _, c := range st.Checkouts {
+		if c.Nested || c.Local == "" {
+			continue
+		}
+		spec.Checkouts = append(spec.Checkouts, podSpecCheckout{Local: c.Local, User: c.User})
+	}
+	return spec
+}
+
+func runPodApply(resolve func() (*client.Client, error), args []string) error {
+	var dryRun bool
+	var specFlag string
+	rest, err := lessflags.
+		Bool("--dry-run", &dryRun).
+		String("--spec", &specFlag).
+		HelpFunc("-h,--help", func() { fmt.Print(podHelp()) }).
+		HelpNoExit().
+		Parse(args)
+	if err != nil {
+		if errors.Is(err, lessflags.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if len(rest) > 0 {
+		return fmt.Errorf("pod apply takes no positional arguments, got %v; see '%s pod -h'", rest, active.Name)
+	}
+	cli, err := resolve()
+	if err != nil {
+		return err
+	}
+	dir, err := podDir(cli)
+	if err != nil {
+		return err
+	}
+	spec, err := loadPodSpec(podSpecPath(dir, specFlag))
+	if err != nil {
+		return err
+	}
+	const steps = 5
+	var failures []error
+
+	fmt.Printf("[1/%d] server     ", steps)
+	if _, err := cli.Ping(); err != nil {
+		fmt.Println("unreachable")
+		return fmt.Errorf("server unreachable: %w", err)
+	}
+	fmt.Printf("reachable (%s)\n", cli.Server)
+
+	fmt.Printf("[2/%d] users      ", steps)
+	if msgs, errs := podApplyUsers(cli, spec.Users, dryRun); len(msgs) == 0 && len(errs) == 0 {
+		fmt.Printf("%d present\n", len(spec.Users))
+	} else {
+		fmt.Println()
+		for _, m := range msgs {
+			fmt.Println("  " + m)
+		}
+		failures = append(failures, errs...)
+	}
+
+	fmt.Printf("[3/%d] tools      ", steps)
+	if spec.Tools == nil {
+		fmt.Println("not specified")
+	} else {
+		fmt.Println()
+		failures = append(failures, podApplyTools(cli, spec.Tools, dryRun)...)
+	}
+
+	fmt.Printf("[4/%d] checkouts  ", steps)
+	if len(spec.Checkouts) == 0 {
+		fmt.Println("not specified")
+	} else {
+		fmt.Println()
+		failures = append(failures, podApplyCheckouts(cli, spec.Checkouts, dryRun)...)
+	}
+
+	fmt.Printf("[5/%d] verify     ", steps)
+	if dryRun {
+		fmt.Println("skipped (dry run)")
+	} else {
+		st, err := podCollectState(cli)
+		if err != nil {
+			fmt.Println("failed")
+			return err
+		}
+		if _, _, err := podWriteState(filepath.Join(dir, podStateFile), st); err != nil {
+			return err
+		}
+		findings, err := podCompare(cli, spec, st)
+		if err != nil {
+			return err
+		}
+		if remaining := findings.all(); len(remaining) > 0 {
+			fmt.Printf("%d finding(s) remain\n", len(remaining))
+			for _, line := range remaining {
+				fmt.Println("  " + line)
+			}
+			failures = append(failures, fmt.Errorf("%d finding(s) remain after apply", len(remaining)))
+		} else {
+			fmt.Println("converged")
+		}
+	}
+
+	if len(failures) > 0 {
+		msgs := make([]string, len(failures))
+		for i, err := range failures {
+			msgs[i] = err.Error()
+		}
+		return fmt.Errorf("%d step(s) failed: %s", len(failures), strings.Join(msgs, "; "))
+	}
+	return nil
+}
+
+// podApplyUsers creates the users the spec names when they are missing, and adds
+// them to the groups it asks for.
+func podApplyUsers(cli *client.Client, users []podSpecUser, dryRun bool) (messages []string, errs []error) {
+	for _, u := range users {
+		name := strings.TrimSpace(u.Name)
+		if name == "" {
+			continue
+		}
+		exists, err := podUserExists(cli, name)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("user %s: %w", name, err))
+			continue
+		}
+		if !exists {
+			if dryRun {
+				messages = append(messages, fmt.Sprintf("would create user %s", name))
+				continue
+			}
+			if err := podCreateUser(cli, u); err != nil {
+				errs = append(errs, fmt.Errorf("user %s: %w", name, err))
+				continue
+			}
+			messages = append(messages, fmt.Sprintf("created user %s", name))
+			continue
+		}
+		if dryRun && len(u.Groups) > 0 {
+			continue
+		}
+		if len(u.Groups) > 0 {
+			if err := podAddUserGroups(cli, name, u.Groups); err != nil {
+				errs = append(errs, fmt.Errorf("user %s: %w", name, err))
+				continue
+			}
+		}
+	}
+	return messages, errs
+}
+
+func podUserExists(cli *client.Client, name string) (bool, error) {
+	_, _, code, err := podExec(cli, "sh", "-c", "id -u "+shellSingleQuote(name))
+	if err != nil {
+		return false, err
+	}
+	return code == 0, nil
+}
+
+func podCreateUser(cli *client.Client, u podSpecUser) error {
+	shell := u.Shell
+	if shell == "" {
+		shell = "/bin/bash"
+	}
+	script := "useradd -m -s " + shellSingleQuote(shell) + " " + shellSingleQuote(u.Name)
+	_, stderr, _, err := podExec(cli, "sh", "-c", script)
+	if err != nil {
+		return err
+	}
+	if msg := strings.TrimSpace(stderr); msg != "" {
+		return fmt.Errorf("%s", msg)
+	}
+	return podAddUserGroups(cli, u.Name, u.Groups)
+}
+
+func podAddUserGroups(cli *client.Client, name string, groups []string) error {
+	var valid []string
+	for _, g := range groups {
+		if g = strings.TrimSpace(g); g != "" {
+			valid = append(valid, g)
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	script := "usermod -aG " + shellSingleQuote(strings.Join(valid, ",")) + " " + shellSingleQuote(name)
+	_, stderr, _, err := podExec(cli, "sh", "-c", script)
+	if err != nil {
+		return err
+	}
+	if msg := strings.TrimSpace(stderr); msg != "" {
+		return fmt.Errorf("%s", msg)
+	}
+	return nil
+}
+
+// podApplyTools installs what the spec's tools section asks for: the common set,
+// the extra catalog tools, and the custom ones (check first, install when the
+// check fails).
+func podApplyTools(cli *client.Client, spec *podSpecTools, dryRun bool) []error {
+	var errs []error
+	if spec.Common {
+		if err := runToolsCommonInstall(cli, false, dryRun); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(spec.Extra) > 0 {
+		live, err := podLiveToolsByName(cli)
+		if err != nil {
+			return append(errs, err)
+		}
+		for _, name := range spec.Extra {
+			t, known := live[name]
+			if !known {
+				fmt.Fprintf(os.Stderr, "warning: %q is not in the server's tool catalog\n", name)
+				errs = append(errs, fmt.Errorf("unknown tool %q", name))
+				continue
+			}
+			if t.Installed {
+				fmt.Printf("  %-12s installed\n", name)
+				continue
+			}
+			if dryRun {
+				fmt.Printf("  %-12s would install  %s\n", name, firstLineOf(t.AutoInstallCmd))
+				continue
+			}
+			if t.AutoInstallCmd == "" {
+				fmt.Fprintf(os.Stderr, "warning: %s cannot be installed automatically on this server\n", name)
+				errs = append(errs, fmt.Errorf("cannot auto-install %s", name))
+				continue
+			}
+			fmt.Printf("  %-12s installing\n", name)
+			if err := cli.InstallTool(name, func(ev client.ServerStreamEvent) {
+				if ev.Type == "log" && ev.Message != "" {
+					fmt.Printf("      %s\n", ev.Message)
+				}
+			}); err != nil {
+				fmt.Printf("  %-12s failed  %s\n", name, firstLineOf(err.Error()))
+				errs = append(errs, fmt.Errorf("%s: %w", name, err))
+				continue
+			}
+			fmt.Printf("  %-12s installed\n", name)
+		}
+	}
+	for _, c := range spec.Custom {
+		ok, err := podCommandOK(cli, c.Check)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("custom tool %s: %w", c.Name, err))
+			continue
+		}
+		if ok {
+			fmt.Printf("  %-12s installed\n", c.Name)
+			continue
+		}
+		if dryRun {
+			fmt.Printf("  %-12s would run  %s\n", c.Name, c.Install)
+			continue
+		}
+		fmt.Printf("  %-12s installing  %s\n", c.Name, c.Install)
+		if _, stderr, code, err := podExec(cli, "bash", "-lc", c.Install); err != nil {
+			errs = append(errs, fmt.Errorf("custom tool %s: %w", c.Name, err))
+			continue
+		} else if code != 0 {
+			fmt.Printf("  %-12s failed  %s\n", c.Name, firstLineOf(strings.TrimSpace(stderr)))
+			errs = append(errs, fmt.Errorf("custom tool %s: exit %d", c.Name, code))
+			continue
+		}
+		if again, err := podCommandOK(cli, c.Check); err != nil || !again {
+			fmt.Printf("  %-12s failed  the check still fails\n", c.Name)
+			errs = append(errs, fmt.Errorf("custom tool %s: check still fails", c.Name))
+			continue
+		}
+		fmt.Printf("  %-12s installed\n", c.Name)
+	}
+	return errs
+}
+
+// podApplyCheckouts mirrors each checkout the spec names, with the same gitp2p
+// mirror the command line uses.
+func podApplyCheckouts(cli *client.Client, checkouts []podSpecCheckout, dryRun bool) []error {
+	var errs []error
+	resolve := func() (*client.Client, error) { return cli, nil }
+	for _, c := range checkouts {
+		if strings.TrimSpace(c.Local) == "" {
+			errs = append(errs, fmt.Errorf("a checkout has no local path"))
+			continue
+		}
+		args := []string{"--local", expandHome(c.Local)}
+		if c.User != "" {
+			args = append(args, "--user", c.User)
+		}
+		if c.Remote != "" {
+			args = append(args, "--remote", c.Remote)
+		}
+		if !c.mirrorChildren() {
+			args = append(args, "--no-children")
+		}
+		if dryRun {
+			args = append(args, "--dry-run")
+		}
+		args = append(args, "mirror")
+		if err := runGitP2P(resolve, args); err != nil {
+			errs = append(errs, fmt.Errorf("checkout %s: %w", c.Local, err))
+		}
+	}
+	return errs
+}
+
+// podCommandOK runs one check command on the server and reports whether it
+// succeeded.
+func podCommandOK(cli *client.Client, command string) (bool, error) {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return false, nil
+	}
+	_, _, code, err := podExec(cli, "bash", "-lc", command)
+	if err != nil {
+		return false, err
+	}
+	return code == 0, nil
+}
+
+// podExec runs argv on the server as its own user, collecting stdout, stderr and
+// the exit code.
+func podExec(cli *client.Client, argv ...string) (stdout, stderr string, code int, err error) {
+	var outBuf, errBuf bytes.Buffer
+	code, err = cli.Exec(client.ExecRequest{Argv: argv}, func(ev client.ExecEvent) {
+		switch ev.Type {
+		case "stdout":
+			outBuf.WriteString(ev.Data)
+		case "stderr":
+			errBuf.WriteString(ev.Data)
+		}
+	})
+	return outBuf.String(), errBuf.String(), code, err
+}

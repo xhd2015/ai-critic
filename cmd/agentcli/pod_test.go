@@ -1,0 +1,523 @@
+package agentcli
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/xhd2015/ai-critic/server/tools"
+)
+
+// fakePodServer fakes the three endpoints pod talks to: the info all stream, the
+// tool catalog, and exec.
+type fakePodServer struct {
+	server *httptest.Server
+
+	mu           sync.Mutex
+	infoDoc      map[string]any
+	tools        []tools.ToolInfo
+	execCalls    [][]string
+	execCode     int
+	execStdout   string
+	installCalls []string
+	installFail  map[string]bool
+	created      map[string]bool
+}
+
+// addScope makes a created user visible in the next info all document, the way
+// the real server would report them. The caller holds f.mu.
+func (f *fakePodServer) addScope(name string) {
+	scopes, _ := f.infoDoc["tools"].(map[string]any)["scopes"].([]any)
+	f.infoDoc["tools"].(map[string]any)["scopes"] = append(scopes, map[string]any{
+		"user": name, "uid": 1002, "home": "/work/users/" + name, "shell": "/bin/bash",
+		"tools": []any{}, "missing": []any{},
+	})
+}
+
+func newFakePodServer(t *testing.T) *fakePodServer {
+	t.Helper()
+	f := &fakePodServer{
+		infoDoc: map[string]any{
+			"collected_at": "2026-12-17T12:00:00+08:00",
+			"duration_ms":  3421,
+			"os":           map[string]any{"os": map[string]any{"id": "debian", "version_id": "11"}},
+			"repos":        map[string]any{"repos": []any{map[string]any{"name": "demo", "path": "/work/repos/demo"}}},
+			"worktrees": map[string]any{"repos": []any{
+				map[string]any{
+					"name": "demo", "path": "/work/repos/demo",
+					"worktrees": []any{
+						map[string]any{"path": "/work/users/u/proj/demo", "branch": "master", "head": "aaaa",
+							"owner": map[string]any{"source": "/Users/me/proj/demo", "user": "u", "host": "mac", "recorded_at": "2026-12-16T10:00:00+08:00"}},
+						map[string]any{"path": "/work/users/u/proj/demo/sub/lib", "branch": "master", "head": "bbbb",
+							"owner": map[string]any{"source": "/Users/me/proj/demo/sub/lib", "user": "u", "host": "mac"}},
+					},
+				},
+			}},
+			"tools": map[string]any{"scopes": []any{
+				map[string]any{"user": "u", "uid": 1001, "home": "/work/users/u", "shell": "/bin/bash",
+					"tools":   []any{map[string]any{"name": "git", "path": "/usr/bin/git"}, map[string]any{"name": "go", "path": "/usr/local/bin/go"}},
+					"missing": []any{"jq"}},
+			}},
+		},
+		tools: []tools.ToolInfo{
+			{Name: "git", Category: tools.CategoryFoundation, Installed: true},
+			{Name: "go", Category: tools.CategoryLanguage, Installed: true},
+			{Name: "jq", Category: tools.CategoryFoundation, AutoInstallCmd: "install jq"},
+			{Name: "kool", Category: tools.CategoryCoding, Installed: true},
+			{Name: "chromium", Category: tools.CategoryTesting, Installed: true},
+			{Name: "docker", Category: tools.CategoryVirtualization, AutoInstallCmd: "install docker"},
+		},
+		installFail: map[string]bool{},
+	}
+	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func (f *fakePodServer) handle(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/ping":
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("pong"))
+	case "/api/remote-agent/info/all/stream":
+		f.mu.Lock()
+		doc := f.infoDoc
+		f.mu.Unlock()
+		payload, _ := json.Marshal(map[string]any{"type": "done", "document": doc})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\n", payload)
+	case "/api/tools":
+		f.mu.Lock()
+		list := append([]tools.ToolInfo(nil), f.tools...)
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(tools.ToolsResponse{OS: "linux", Tools: list})
+	case "/api/tools/install":
+		name := r.URL.Query().Get("name")
+		f.mu.Lock()
+		f.installCalls = append(f.installCalls, name)
+		fail := f.installFail[name]
+		for i := range f.tools {
+			if f.tools[i].Name == name && !fail {
+				f.tools[i].Installed = true
+			}
+		}
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		if fail {
+			fmt.Fprint(w, "data: {\"type\":\"error\",\"message\":\"boom\"}\n\n")
+			return
+		}
+		fmt.Fprintf(w, "data: {\"type\":\"log\",\"message\":\"installing %s\"}\n\n", name)
+		fmt.Fprint(w, "data: {\"type\":\"done\"}\n\n")
+	case "/api/exec":
+		var req struct {
+			Argv []string `json:"argv"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		joined := strings.Join(req.Argv, " ")
+		f.mu.Lock()
+		f.execCalls = append(f.execCalls, req.Argv)
+		code := f.execCode
+		stdout := f.execStdout
+		switch {
+		case strings.Contains(joined, "id -u 'new-user'"):
+			if f.created["new-user"] {
+				code = 0
+			} else {
+				code = 1
+			}
+		case strings.Contains(joined, "useradd") && strings.Contains(joined, "new-user"):
+			if f.created == nil {
+				f.created = map[string]bool{}
+			}
+			f.created["new-user"] = true
+			code = 0
+			f.addScope("new-user")
+		}
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		if stdout != "" {
+			payload, _ := json.Marshal(map[string]any{"type": "stdout", "data": stdout})
+			fmt.Fprintf(w, "%s\n", payload)
+		}
+		payload, _ := json.Marshal(map[string]any{"type": "exit", "code": code})
+		fmt.Fprintf(w, "%s\n", payload)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (f *fakePodServer) execArgs() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([][]string, len(f.execCalls))
+	copy(out, f.execCalls)
+	return out
+}
+
+// podEnv pins HOME for one test: the data dir is <home>/.ai-critic, so every
+// command of the test must see the same home.
+func podEnv(t *testing.T, f *fakePodServer) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	return home
+}
+
+func runPodCLI(t *testing.T, srvURL string, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	var out, errOut strings.Builder
+	full := append([]string{"--server", srvURL, "--token", "tok", "pod"}, args...)
+	err = RunWithWriters(RemoteProfile(), full, &out, &errOut)
+	return out.String(), errOut.String(), err
+}
+
+func podDirForTest(t *testing.T, srvURL string) string {
+	t.Helper()
+	home := os.Getenv("HOME")
+	return filepath.Join(home, ".ai-critic", "servers", sanitizeServerID(srvURL))
+}
+
+// TestPodPullWritesStateAndBackup: pull writes the state under the data dir and,
+// with --backup, keeps a timestamped copy; the spec side is untouched.
+func TestPodPullWritesStateAndBackup(t *testing.T) {
+	f := newFakePodServer(t)
+	podEnv(t, f)
+	stdout, _, err := runPodCLI(t, f.server.URL, "pull", "--backup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := podDirForTest(t, f.server.URL)
+	data, err := os.ReadFile(filepath.Join(dir, "pod-state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st podState
+	if err := json.Unmarshal(data, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Kind != podStateKind || st.Server.ID != sanitizeServerID(f.server.URL) {
+		t.Fatalf("state = %+v", st)
+	}
+	if len(st.Users) != 1 || st.Users[0].Name != "u" || len(st.Checkouts) != 2 {
+		t.Fatalf("users=%+v checkouts=%+v", st.Users, st.Checkouts)
+	}
+	top, nested := st.Checkouts[0], st.Checkouts[1]
+	if top.Local != "/Users/me/proj/demo" || top.Nested {
+		t.Fatalf("top = %+v", top)
+	}
+	if !nested.Nested || nested.Parent != top.Local {
+		t.Fatalf("nested = %+v", nested)
+	}
+	if st.Tools.Common.Missing[0] != "jq" {
+		t.Fatalf("common = %+v", st.Tools.Common)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backups := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "pod-state-") && strings.HasSuffix(e.Name(), ".json") {
+			backups++
+		}
+	}
+	if backups != 1 {
+		t.Fatalf("backups = %d, want 1\n%s", backups, stdout)
+	}
+	if !strings.Contains(stdout, "collected") || !strings.Contains(stdout, "backup     ") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+}
+
+// TestPodInitDraftsSpec: init writes a spec from the state; a second init refuses
+// to overwrite without --force.
+func TestPodInitDraftsSpec(t *testing.T) {
+	f := newFakePodServer(t)
+	podEnv(t, f)
+	if _, _, err := runPodCLI(t, f.server.URL, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, err := runPodCLI(t, f.server.URL, "init")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout, "wrote") || !strings.Contains(stdout, "1 checkouts") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	dir := podDirForTest(t, f.server.URL)
+	spec, err := loadPodSpec(filepath.Join(dir, "pod-spec.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Tools == nil || !spec.Tools.Common {
+		t.Fatalf("spec tools = %+v", spec.Tools)
+	}
+	if len(spec.Users) != 1 || spec.Users[0].Name != "u" || len(spec.Users[0].Groups) == 0 {
+		t.Fatalf("spec users = %+v", spec.Users)
+	}
+	// The nested checkout is covered by its parent and left out of the draft.
+	if len(spec.Checkouts) != 1 || spec.Checkouts[0].Local != "/Users/me/proj/demo" {
+		t.Fatalf("spec checkouts = %+v", spec.Checkouts)
+	}
+
+	if _, _, err := runPodCLI(t, f.server.URL, "init"); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("second init err = %v", err)
+	}
+	if _, _, err := runPodCLI(t, f.server.URL, "init", "--force"); err != nil {
+		t.Fatalf("--force init: %v", err)
+	}
+}
+
+// TestPodShowComparesSpecAndState: show names the drift; --json carries both
+// halves of the document.
+func TestPodShowComparesSpecAndState(t *testing.T) {
+	f := newFakePodServer(t)
+	podEnv(t, f)
+	if _, _, err := runPodCLI(t, f.server.URL, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runPodCLI(t, f.server.URL, "init"); err != nil {
+		t.Fatal(err)
+	}
+	dir := podDirForTest(t, f.server.URL)
+	specPath := filepath.Join(dir, "pod-spec.json")
+	spec, _ := loadPodSpec(specPath)
+	spec.Users = append(spec.Users, podSpecUser{Name: "missing-user", Groups: []string{"dev"}})
+	spec.Tools.Extra = []string{"docker"}
+	spec.Checkouts = append(spec.Checkouts, podSpecCheckout{Local: "/Users/me/other", User: "u"})
+	if _, err := writePodJSON(specPath, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, err := runPodCLI(t, f.server.URL, "show")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`user "missing-user" is missing`,
+		`common tool "jq" is not installed`,
+		`extra tool "docker" is not installed`,
+		`checkout "/Users/me/other" is not mirrored`,
+		"drift    4 finding(s)",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("show missing %q:\n%s", want, stdout)
+		}
+	}
+
+	jsonOut, _, err := runPodCLI(t, f.server.URL, "show", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(jsonOut), &doc); err != nil {
+		t.Fatalf("json: %v\n%s", err, jsonOut)
+	}
+	if doc["spec"] == nil || doc["observed"] == nil {
+		t.Fatalf("doc = %+v", doc)
+	}
+	if drift, _ := doc["drift"].([]any); len(drift) != 4 {
+		t.Fatalf("drift = %v", doc["drift"])
+	}
+}
+
+// TestPodShowClean: a spec that matches the state says so.
+func TestPodShowClean(t *testing.T) {
+	f := newFakePodServer(t)
+	podEnv(t, f)
+	if _, _, err := runPodCLI(t, f.server.URL, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runPodCLI(t, f.server.URL, "init"); err != nil {
+		t.Fatal(err)
+	}
+	// The draft names the common set as a whole; make the fake's common set
+	// complete so the draft is honest.
+	f.mu.Lock()
+	f.tools = append(f.tools, tools.ToolInfo{Name: "chromium", Category: tools.CategoryTesting, Installed: true})
+	f.mu.Unlock()
+	// The draft's common=true asks for the whole 18; only state's missing list
+	// matters here, and the fake's common names are not all installed.
+	dir := podDirForTest(t, f.server.URL)
+	specPath := filepath.Join(dir, "pod-spec.json")
+	spec, _ := loadPodSpec(specPath)
+	spec.Tools = nil // only the users and checkouts, which the fake matches
+	if _, err := writePodJSON(specPath, spec); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, err := runPodCLI(t, f.server.URL, "show")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout, "drift    none") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+}
+
+// TestPodApplyDryRun: nothing is created and nothing installed; the plan names it.
+func TestPodApplyDryRun(t *testing.T) {
+	f := newFakePodServer(t)
+	podEnv(t, f)
+	if _, _, err := runPodCLI(t, f.server.URL, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runPodCLI(t, f.server.URL, "init"); err != nil {
+		t.Fatal(err)
+	}
+	dir := podDirForTest(t, f.server.URL)
+	specPath := filepath.Join(dir, "pod-spec.json")
+	spec, _ := loadPodSpec(specPath)
+	spec.Users = append(spec.Users, podSpecUser{Name: "new-user", Groups: []string{"dev"}})
+	spec.Tools = &podSpecTools{Extra: []string{"docker"}}
+	spec.Checkouts = nil
+	if _, err := writePodJSON(specPath, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, err := runPodCLI(t, f.server.URL, "apply", "--dry-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"[1/5] server",
+		"would create user new-user",
+		"would install",
+		"skipped (dry run)",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("apply output missing %q:\n%s", want, stdout)
+		}
+	}
+	for _, argv := range f.execArgs() {
+		joined := strings.Join(argv, " ")
+		if strings.Contains(joined, "useradd") || strings.Contains(joined, "usermod") {
+			t.Fatalf("dry run changed the server: %v", argv)
+		}
+	}
+	if len(f.installCalls) != 0 {
+		t.Fatalf("dry run installed: %v", f.installCalls)
+	}
+}
+
+// TestPodApplyCreatesUserAndInstallsExtra: apply converges users and the extra
+// tools, then verifies.
+func TestPodApplyCreatesUserAndInstallsExtra(t *testing.T) {
+	f := newFakePodServer(t)
+	podEnv(t, f)
+	if _, _, err := runPodCLI(t, f.server.URL, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runPodCLI(t, f.server.URL, "init"); err != nil {
+		t.Fatal(err)
+	}
+	dir := podDirForTest(t, f.server.URL)
+	specPath := filepath.Join(dir, "pod-spec.json")
+	spec, _ := loadPodSpec(specPath)
+	spec.Users = append(spec.Users, podSpecUser{Name: "new-user", Groups: []string{"dev"}})
+	spec.Tools = &podSpecTools{Extra: []string{"docker"}}
+	spec.Checkouts = nil
+	f.mu.Lock()
+	f.infoDoc["worktrees"] = map[string]any{"repos": []any{}}
+	f.mu.Unlock()
+	if _, err := writePodJSON(specPath, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, err := runPodCLI(t, f.server.URL, "apply")
+	if err != nil {
+		t.Fatalf("apply: %v\n%s", err, stdout)
+	}
+	if !strings.Contains(stdout, "created user new-user") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	if len(f.installCalls) != 1 || f.installCalls[0] != "docker" {
+		t.Fatalf("install calls = %v", f.installCalls)
+	}
+	if !strings.Contains(stdout, "converged") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+}
+
+// TestPodApplyReportsFailure: a tool that cannot be installed fails the command,
+// and the other steps still run.
+func TestPodApplyReportsFailure(t *testing.T) {
+	f := newFakePodServer(t)
+	podEnv(t, f)
+	if _, _, err := runPodCLI(t, f.server.URL, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runPodCLI(t, f.server.URL, "init"); err != nil {
+		t.Fatal(err)
+	}
+	dir := podDirForTest(t, f.server.URL)
+	specPath := filepath.Join(dir, "pod-spec.json")
+	spec, _ := loadPodSpec(specPath)
+	spec.Users = nil
+	spec.Tools = &podSpecTools{Extra: []string{"docker", "jq"}}
+	spec.Checkouts = nil
+	if _, err := writePodJSON(specPath, spec); err != nil {
+		t.Fatal(err)
+	}
+	f.installFail["docker"] = true
+
+	_, _, err := runPodCLI(t, f.server.URL, "apply")
+	if err == nil || !strings.Contains(err.Error(), "docker") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.installCalls) != 2 {
+		t.Fatalf("install calls = %v (the rest must still be tried)", f.installCalls)
+	}
+}
+
+// TestPodUnknownAction: a wrong action names the ones that exist.
+func TestPodUnknownAction(t *testing.T) {
+	f := newFakePodServer(t)
+	if _, _, err := runPodCLI(t, f.server.URL, "frobnicate"); err == nil || !strings.Contains(err.Error(), `unknown pod action "frobnicate"`) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestPodHelp: the help names the files, the actions and the flags.
+func TestPodHelp(t *testing.T) {
+	var stdout, stderr strings.Builder
+	if err := RunWithWriters(RemoteProfile(), []string{"pod", "--help"}, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	got := stdout.String()
+	for _, want := range []string{"pod <action>", "pod-spec.json", "pod-state.json", "show", "pull", "apply", "init", "--backup", "--dry-run"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("help missing %q:\n%s", want, got)
+		}
+	}
+}
+
+// TestPodSpecValidation: a wrong version or kind is refused, and a missing spec
+// says how to get one.
+func TestPodSpecValidation(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "pod-spec.json")
+	if _, err := loadPodSpec(missing); err == nil || !strings.Contains(err.Error(), "pod init") {
+		t.Fatalf("missing spec err = %v", err)
+	}
+	bad := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(bad, []byte(`{"version": 7, "users": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPodSpec(bad); err == nil || !strings.Contains(err.Error(), "unsupported spec version") {
+		t.Fatalf("bad version err = %v", err)
+	}
+	if err := os.WriteFile(bad, []byte(`{"version": 1, "kind": "other"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPodSpec(bad); err == nil || !strings.Contains(err.Error(), "kind") {
+		t.Fatalf("bad kind err = %v", err)
+	}
+}

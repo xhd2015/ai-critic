@@ -588,14 +588,23 @@ func infoBackupDir(args []string, name, server string) (dir, base string, err er
 	return filepath.Join(dataDir, "servers", id), base, nil
 }
 
-// infoBackupFile matches the names --backup writes: a base, a timestamp and .json.
-// Everything else in the directory belongs to someone else and is never pruned.
-var infoBackupFile = regexp.MustCompile(`^info(\.[a-z]+)?-(\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2})\.json$`)
+// backupFilePattern matches the names one --backup base writes: the base, an
+// optional .suffix, a timestamp and .json. Anything else in the directory
+// belongs to someone else and is never pruned.
+func backupFilePattern(base string) *regexp.Regexp {
+	return regexp.MustCompile(`^` + regexp.QuoteMeta(base) + `(\.[a-z]+)?-(\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2})\.json$`)
+}
 
-// pruneInfoBackups deletes the backup files in dir older than keep, and reports
-// how many backups remain and how many were removed. A file whose name carries an
-// unparsable timestamp falls back to its modification time.
+// pruneInfoBackups is pruneBackups for the info documents.
 func pruneInfoBackups(dir string, keep time.Duration, now time.Time) (kept, pruned int, err error) {
+	return pruneBackups(dir, "info", keep, now)
+}
+
+// pruneBackups deletes the backup files of one base in dir older than keep, and
+// reports how many backups remain and how many were removed. A file whose name
+// carries an unparsable timestamp falls back to its modification time.
+func pruneBackups(dir, base string, keep time.Duration, now time.Time) (kept, pruned int, err error) {
+	pattern := backupFilePattern(base)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -607,7 +616,7 @@ func pruneInfoBackups(dir string, keep time.Duration, now time.Time) (kept, prun
 		if entry.IsDir() {
 			continue
 		}
-		match := infoBackupFile.FindStringSubmatch(entry.Name())
+		match := pattern.FindStringSubmatch(entry.Name())
 		if match == nil {
 			continue
 		}

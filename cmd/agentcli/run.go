@@ -133,6 +133,8 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 		return runInstall(resolve, rest, stdout, stderr, execUser)
 	case "tools":
 		return runTools(resolve, rest)
+	case "pod":
+		return runPod(resolve, rest)
 	case "upload":
 		if wantsHelp(rest) {
 			return runUpload(nil, rest)
