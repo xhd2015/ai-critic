@@ -1259,9 +1259,12 @@ func printFetchProgress(r io.Reader, w io.Writer, tail io.Writer, interval time.
 			if tail != nil {
 				_, _ = io.WriteString(tail, line+"\n")
 			}
+			line = strings.TrimRight(line, " \t")
 			now := time.Now()
-			important := strings.HasPrefix(line, "remote:") ||
-				strings.Contains(line, "100%") ||
+			// The lines that mark a phase are worth seeing even mid-interval; the
+			// percentages in between are throttled like any other update.
+			important := strings.Contains(line, "100%") ||
+				strings.Contains(line, "done.") ||
 				strings.Contains(line, "Resolving deltas")
 			if important || last.IsZero() || now.Sub(last) >= interval {
 				fmt.Fprintf(w, "%-9s%s\n", "fetch", line)
