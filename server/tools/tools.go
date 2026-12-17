@@ -738,6 +738,62 @@ var requiredTools = []toolDef{
 	},
 }
 
+// The common selection: the tools a server is expected to have. Two tiers — a
+// category is either taken whole (CommonCategories), or only the names listed
+// for it count (CommonWhitelist). A whitelisted category with an empty list
+// (virtualization) is deliberately none of it; a category in neither is not
+// common.
+var CommonCategories = []string{CategoryFoundation, CategoryLanguage}
+
+// CommonWhitelist takes only the named tools from the categories that need a
+// choice.
+var CommonWhitelist = map[string][]string{
+	CategoryNetwork:        {"lsof", "dig"},
+	CategoryCoding:         {"kool"},
+	CategoryTesting:        {"chromium", "playwright"},
+	CategoryVirtualization: {},
+}
+
+// isCommonTool reports whether a tool of a category belongs to the common set.
+func isCommonTool(category, name string) bool {
+	for _, c := range CommonCategories {
+		if c == category {
+			return true
+		}
+	}
+	allowed, listed := CommonWhitelist[category]
+	if !listed {
+		return false
+	}
+	for _, n := range allowed {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// CommonToolNames lists the common tools in the catalog's order.
+func CommonToolNames() []string {
+	names := make([]string, 0, len(requiredTools))
+	for _, t := range requiredTools {
+		if isCommonTool(t.category, t.name) {
+			names = append(names, t.name)
+		}
+	}
+	return names
+}
+
+// IsCommonTool reports whether a tool name is part of the common set.
+func IsCommonTool(name string) bool {
+	for _, t := range requiredTools {
+		if t.name == name {
+			return isCommonTool(t.category, t.name)
+		}
+	}
+	return false
+}
+
 // getInstallStepsForOS returns the install steps for the current OS.
 func getInstallStepsForOS(tool toolDef) []string {
 	switch runtime.GOOS {

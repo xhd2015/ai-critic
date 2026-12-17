@@ -131,6 +131,8 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 		return runPing(resolve, rest)
 	case "install":
 		return runInstall(resolve, rest, stdout, stderr, execUser)
+	case "tools":
+		return runTools(resolve, rest)
 	case "upload":
 		if wantsHelp(rest) {
 			return runUpload(nil, rest)

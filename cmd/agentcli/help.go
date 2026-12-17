@@ -58,6 +58,7 @@ Commands:
     cron                 Scheduled cron tasks (interval or UTC cron)
     server               Server lifecycle (build-next, upgrade, restart, status)
     install              Cross-build a local Go CLI and install it on the remote
+    tools                Common tools on the server: list them, install missing ones
     proxy                Configured HTTP proxies
     port                 List remote ports and open ad-hoc public visits
     request              Call arbitrary API paths
@@ -133,6 +134,7 @@ Commands:
     cron                 Scheduled cron tasks (interval or UTC cron)
     server               Server lifecycle (build-next, upgrade, restart, status)
     install              Cross-build a local Go CLI and install it on the remote
+    tools                Common tools on the server: list them, install missing ones
     proxy                Configured HTTP proxies
     port                 List remote ports and open ad-hoc public visits
     request              Call arbitrary API paths
