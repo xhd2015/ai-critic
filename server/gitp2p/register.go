@@ -21,6 +21,11 @@ var AllowedRoots = []string{
 	"/work/users",
 }
 
+// CleanStaleBundles removes the bundle files a previous run left in the temp
+// dir: a request cut off by a restart never runs its cleanup, and a first cache
+// fill can leave hundreds of megabytes behind.
+func CleanStaleBundles() int { return dpgitp2p.CleanStaleBundles() }
+
 // gitVersionLevel is the version classification of the git installed on this
 // host. It is a variable so tests can pin a version.
 var gitVersionLevel = dpgitp2p.GitVersionLevel

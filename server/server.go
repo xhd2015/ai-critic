@@ -210,6 +210,11 @@ func Serve(port int, dev bool) error {
 	if err := tmpcred.Store.RecoverStale(); err != nil {
 		fmt.Printf("warning: tmp credential recovery: %v\n", err)
 	}
+	// A request cut off by a restart (an upgrade, a crash) never runs its
+	// cleanup; a first cache fill can leave hundreds of megabytes in /tmp.
+	if removed := gitp2p.CleanStaleBundles(); removed > 0 {
+		fmt.Printf("cleaned %d stale gitp2p bundle(s) from %s\n", removed, os.TempDir())
+	}
 
 	mux := http.NewServeMux()
 

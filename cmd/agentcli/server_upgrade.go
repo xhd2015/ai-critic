@@ -96,6 +96,9 @@ func runServerUpgrade(resolve func() (*client.Client, error), args []string) err
 		return err
 	}
 	fmt.Printf("Target: %s/%s (%s)\n", goos, goarch, targetSrc)
+	// The server is restarted at the end of an upgrade, which cuts whatever is in
+	// flight: a long mirror upload, a fresh cache fill, a running exec.
+	fmt.Fprintln(os.Stderr, "note: the server restarts at the end; a mirror, cache fill or exec in progress will be cut")
 
 	outName := fmt.Sprintf("ai-critic-server-%s-%s", goos, goarch)
 	outPath := filepath.Join(resolvedDir, outName)

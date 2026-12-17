@@ -1050,3 +1050,22 @@ func TestChildrenSummaryCountsWouldCreate(t *testing.T) {
 		t.Fatalf("a planned child must not be counted as failed: %q", line)
 	}
 }
+
+// TestUploadProgressReportsBytes: a first cache fill is hundreds of megabytes; the
+// reader reports how much of the body has gone out so it does not look hung.
+func TestUploadProgressReportsBytes(t *testing.T) {
+	payload := bytes.Repeat([]byte("x"), 1<<20)
+	reader := &uploadProgressReader{r: bytes.NewReader(payload), total: int64(len(payload)), prefix: "upload   "}
+	out := captureStdout(t, func() {
+		n, err := io.Copy(io.Discard, reader)
+		if err != nil || n != int64(len(payload)) {
+			t.Fatalf("copy = %d, %v", n, err)
+		}
+	})
+	if !strings.Contains(out, "upload   ") || !strings.Contains(out, "100%") {
+		t.Fatalf("progress = %q", out)
+	}
+	if !strings.Contains(out, humanBytes(int64(len(payload)))) {
+		t.Fatalf("progress does not name the size: %q", out)
+	}
+}

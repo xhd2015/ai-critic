@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/xhd2015/ai-critic/client"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/gitp2p"
@@ -1420,6 +1421,42 @@ func (i *httpInitializer) LookupCache(ctx context.Context, req gitp2p.CacheReque
 	return out, err
 }
 
+// uploadProgressReader prints how much of a request body has been sent, at most
+// once every couple of seconds, so a long upload reads as progress instead of a
+// hang.
+type uploadProgressReader struct {
+	r      io.Reader
+	total  int64
+	done   int64
+	last   time.Time
+	start  time.Time
+	prefix string
+}
+
+func (p *uploadProgressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.done += int64(n)
+	if p.done == 0 || p.total <= 0 {
+		return n, err
+	}
+	now := time.Now()
+	if p.start.IsZero() {
+		p.start = now
+	}
+	// Report on the first read, on completion, and every two seconds in between.
+	last := p.done == p.total || p.last.IsZero() || now.Sub(p.last) >= 2*time.Second
+	if last {
+		p.last = now
+		pct := int(p.done * 100 / p.total)
+		rate := ""
+		if elapsed := now.Sub(p.start).Seconds(); elapsed > 0.5 {
+			rate = fmt.Sprintf(", %s/s", humanBytes(int64(float64(p.done)/elapsed)))
+		}
+		fmt.Printf("%s%s / %s  %d%%%s\n", p.prefix, humanBytes(p.done), humanBytes(p.total), pct, rate)
+	}
+	return n, err
+}
+
 func (i *httpInitializer) PushCache(ctx context.Context, cache string, bundle []byte, shallow []string) error {
 	var out map[string]string
 	var body bytes.Buffer
@@ -1444,12 +1481,21 @@ func (i *httpInitializer) PushCache(ctx context.Context, cache string, bundle []
 	if err := mw.Close(); err != nil {
 		return err
 	}
-	httpReq, err := i.cli.NewRequest(http.MethodPost, "/api/gitp2p/_cache/fetch", &body)
+	// A first cache fill carries the repository's whole history: hundreds of
+	// megabytes over a slow link, which looks like a hang if nothing is printed.
+	// The upload reports its bytes as they go (this is the request body, not the
+	// server's stream, so the counter sits here).
+	var reader io.Reader = &body
+	if !i.quiet {
+		reader = &uploadProgressReader{r: &body, total: int64(body.Len()), prefix: "upload   "}
+	}
+	httpReq, err := i.cli.NewRequest(http.MethodPost, "/api/gitp2p/_cache/fetch", reader)
 	if err != nil {
 		return err
 	}
 	httpReq = httpReq.WithContext(ctx)
 	httpReq.Header.Set("Content-Type", mw.FormDataContentType())
+	httpReq.ContentLength = int64(body.Len())
 	resp, err := i.cli.Do(httpReq)
 	if err != nil {
 		return err
