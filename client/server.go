@@ -92,6 +92,11 @@ type ServerStreamEvent struct {
 	Status      string `json:"status,omitempty"`
 	PublicURL   string `json:"public_url,omitempty"`
 	VMessLink   string `json:"vmess_link,omitempty"`
+
+	// Raw is the whole frame as it arrived. Streaming endpoints put their result
+	// document under a key this struct does not model, and dropping it here would
+	// leave a caller with an empty answer.
+	Raw map[string]any `json:"-"`
 }
 
 type BuildNextResult struct {
@@ -422,6 +427,9 @@ func (c *Client) postSSEJSON(path string, body any, handler func(ServerStreamEve
 		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
 			return fmt.Errorf("decode stream event: %w", err)
 		}
+		if err := json.Unmarshal([]byte(payload), &ev.Raw); err != nil {
+			return fmt.Errorf("decode stream event: %w", err)
+		}
 		if handler != nil {
 			handler(ev)
 		}
@@ -499,7 +507,11 @@ func (c *Client) streamSSERequest(req *http.Request, handler func(ServerStreamEv
 			continue
 		}
 		var ev ServerStreamEvent
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
+		payload := strings.TrimPrefix(line, "data: ")
+		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			return nil, fmt.Errorf("decode stream event: %w", err)
+		}
+		if err := json.Unmarshal([]byte(payload), &ev.Raw); err != nil {
 			return nil, fmt.Errorf("decode stream event: %w", err)
 		}
 		if handler != nil {
@@ -508,10 +520,7 @@ func (c *Client) streamSSERequest(req *http.Request, handler func(ServerStreamEv
 		switch ev.Type {
 		case "done":
 			sawDone = true
-			var done map[string]interface{}
-			raw, _ := json.Marshal(ev)
-			_ = json.Unmarshal(raw, &done)
-			result.Done = done
+			result.Done = ev.Raw
 		case "error":
 			resultErr = errors.New(defaultStreamError(ev.Message, "stream failed"))
 		}
@@ -556,10 +565,7 @@ func (c *Client) StreamSSEWithDone(path string, body any, handler func(ServerStr
 			return resultErr
 		}
 		if ev.Type == "done" {
-			var done map[string]interface{}
-			raw, _ := json.Marshal(ev)
-			json.Unmarshal(raw, &done)
-			result.Done = done
+			result.Done = ev.Raw
 		}
 		return nil
 	})

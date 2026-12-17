@@ -101,6 +101,7 @@ func (f *fakePodServer) handleProfile(w http.ResponseWriter, r *http.Request) {
 	type profile struct {
 		Name         string            `json:"name"`
 		Home         string            `json:"home"`
+		ProbeShell   string            `json:"probe_shell,omitempty"`
 		Env          map[string]string `json:"env,omitempty"`
 		Path         []string          `json:"path,omitempty"`
 		StillMissing []string          `json:"still_missing,omitempty"`
@@ -109,7 +110,7 @@ func (f *fakePodServer) handleProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	var out []profile
 	for _, u := range req.Users {
-		p := profile{Name: u.Name, Home: "/work/users/" + u.Name, Effective: true}
+		p := profile{Name: u.Name, Home: "/work/users/" + u.Name, Effective: true, ProbeShell: "bash"}
 		f.mu.Lock()
 		observed := f.profiles[u.Name]
 		if observed == nil && !req.DryRun && req.Apply {
@@ -634,5 +635,60 @@ func TestPodSpecValidation(t *testing.T) {
 	}
 	if _, err := loadPodSpec(bad); err == nil || !strings.Contains(err.Error(), "kind") {
 		t.Fatalf("bad kind err = %v", err)
+	}
+}
+
+// TestPodPullCollectsUserProfiles: the login environment the server probes lands
+// in the state's users, so `pod show` can compare it with the spec.
+func TestPodPullCollectsUserProfiles(t *testing.T) {
+	f := newFakePodServer(t)
+	podEnv(t, f)
+	f.mu.Lock()
+	f.profiles["u"] = map[string]string{"GOROOT": "/work/users/u/tc/go1.19"}
+	f.mu.Unlock()
+
+	if _, _, err := runPodCLI(t, f.server.URL, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	dir := podDirForTest(t, f.server.URL)
+	st, err := loadPodState(filepath.Join(dir, "pod-state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Users) != 1 {
+		t.Fatalf("users = %+v", st.Users)
+	}
+	if st.Users[0].Env["GOROOT"] != "/work/users/u/tc/go1.19" {
+		t.Fatalf("env = %+v", st.Users[0].Env)
+	}
+	if st.Users[0].Probed != "bash" {
+		t.Fatalf("probe shell = %q", st.Users[0].Probed)
+	}
+}
+
+// TestPodInitFoldsTheProbedProfile: the draft keeps the toolchain variables,
+// folds the home directory to "~", and leaves the system PATH out.
+func TestPodInitFoldsTheProbedProfile(t *testing.T) {
+	f := newFakePodServer(t)
+	podEnv(t, f)
+	f.mu.Lock()
+	f.profiles["u"] = map[string]string{"GOROOT": "/work/users/u/tc/go1.19"}
+	f.mu.Unlock()
+	if _, _, err := runPodCLI(t, f.server.URL, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runPodCLI(t, f.server.URL, "init"); err != nil {
+		t.Fatal(err)
+	}
+	dir := podDirForTest(t, f.server.URL)
+	spec, err := loadPodSpec(filepath.Join(dir, "pod-spec.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.Users) != 1 {
+		t.Fatalf("users = %+v", spec.Users)
+	}
+	if got := spec.Users[0].Env["GOROOT"]; got != "~/tc/go1.19" {
+		t.Fatalf("env GOROOT = %q, want the home folded to ~", got)
 	}
 }
