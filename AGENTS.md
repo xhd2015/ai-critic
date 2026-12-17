@@ -2,6 +2,38 @@
 
 Guidelines for implementing and extending agent-facing remote commands in this repo.
 
+## Server-side APIs, never client-injected commands
+
+Every feature that reads or changes something inside the server must go through a
+dedicated server API. The CLI must not run ad-hoc commands over `/api/exec` to
+gather data or to apply changes — no `sh -c 'cat …'`, no `bash -lc 'go env …'`,
+no `runuser -u user -- …`, no `id -u`, `useradd`, `command -v`, `install -m 0755`.
+`/api/exec` is the user's interactive escape hatch (the `exec` / `bash` commands)
+and the tmp-credential wrapper — nothing else. `cmd/agentcli/guard_test.go`
+enforces it: `client.Exec` / `client.ExecRequest` may appear in `exec.go` only.
+
+Why: logic built on `/api/exec` lives in the client, where the server cannot see
+or validate it, and any client (or an embedding shim such as devnet) gains
+arbitrary command execution on the pod.
+
+Rules:
+
+- One **single-responsibility endpoint** per operation: `POST /api/<area>/<thing>`
+  (JSON document) or `.../stream` (SSE when there are steps or output worth
+  showing); register the stream route beside any JSON one.
+- The request carries **structured input only** — names, key/values, paths,
+  booleans. Never a command string, never a shell fragment.
+- The server resolves users and paths itself (`/etc/passwd`, home dirs, the
+  helpers in `server/toolinfo`), runs as the right user in-process
+  (`SysProcAttr.Credential`, not `runuser` from the client), and returns a
+  document the CLI prints and saves as-is.
+- Stream the steps as SSE frames (`progress.NewWriter`) and print them on the CLI
+  with `streamcmd.Run`; the CLI never reconstructs server state.
+
+References: `server/pod` (profile probe/patch, user accounts), `server/install`
+(place a built binary as a user), `server/projectinfo` (git facts about a
+checkout), `server/tools` (tool catalog and install).
+
 ## Streaming remote-agent commands
 
 Use **SSE streaming** when a command performs multi-step work and users would

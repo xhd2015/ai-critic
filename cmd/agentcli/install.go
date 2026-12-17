@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/xhd2015/ai-critic/client"
+	installpkg "github.com/xhd2015/ai-critic/server/install"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/file/tmpdir"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/gotool/mod/installplan"
 	"github.com/xhd2015/less-gen/flags"
@@ -144,7 +145,6 @@ func runInstall(resolve func() (*client.Client, error), args []string, stdout, s
 	if err != nil {
 		return err
 	}
-	remote := execInstallRemote{cli: cli, user: user}
 
 	goos, goarch, src, warn := resolveInstallTarget(cli, goosFlag, goarchFlag)
 	if warn != "" {
@@ -152,34 +152,23 @@ func runInstall(resolve func() (*client.Client, error), args []string, stdout, s
 	}
 	stageDetail(stderr, 1, stages, "notice: target %s/%s (%s)", goos, goarch, src)
 
-	home, err := remote.Home()
-	if err != nil {
-		return err
-	}
-	who := user
-	if who == "" {
-		who = "server user"
-	}
-	stageDetail(stderr, 1, stages, "notice: as %s  (~ = %s)", who, home)
-	lookPath, err := remote.LookCommand(cmdName)
-	if err != nil {
-		return err
-	}
-	gobin, _ := remote.GoEnv("GOBIN")
-	gopath, _ := remote.GoEnv("GOPATH")
-
 	wantName := installBinFileName(cmdName, goos)
-	dest := planRemoteInstallDest(wantName, home, lookPath, gobin, gopath)
-	dest, err = filterExistingExtras(dest, remote.CheckExists)
-	if err != nil {
-		return err
-	}
-	if dest.SystemWarning != "" {
-		stageDetail(stderr, 1, 4, "warning: %s", dest.SystemWarning)
+	meta := installpkg.Meta{Cmd: wantName, User: user, GOOS: goos, GOARCH: goarch, DryRun: dryRun}
+	progress := func(ev client.ServerStreamEvent) {
+		if ev.Type == "log" && ev.Message != "" {
+			fmt.Fprintln(stderr, ev.Message)
+		}
 	}
 
+	// The server owns everything remote: where the binary goes for that user, the
+	// write as that user, and the PATH checker. A dry run stops here.
 	if dryRun {
-		return printInstallDryRun(stdout, stderr, item, goos, goarch, dest, remote, home)
+		res, err := cli.InstallOnServer(meta, "", progress)
+		if err != nil {
+			return err
+		}
+		printInstallDryRunPlan(stdout, stderr, item, goos, goarch, res)
+		return nil
 	}
 
 	stageDir, err := os.MkdirTemp(tmpdir.GetCommonTmpDir(), "remote-agent-install-*")
@@ -200,30 +189,36 @@ func runInstall(resolve func() (*client.Client, error), args []string, stdout, s
 		stageDetail(stderr, 2, 4, "warning: ignoring extra staging file %s", extra)
 	}
 
-	stagePrint(stderr, 3, stages, "upload", fmt.Sprintf("%s → %s", built, dest.Primary))
-	if err := remote.UploadExec(built, dest.Primary); err != nil {
+	stagePrint(stderr, 3, stages, "upload", fmt.Sprintf("%s → the server", built))
+	res, err := cli.InstallOnServer(meta, built, progress)
+	if err != nil {
 		return err
 	}
-	for _, extra := range dest.Extras {
-		stageDetail(stderr, 3, 4, "also %s", extra)
-		if err := remote.UploadExec(built, extra); err != nil {
-			return fmt.Errorf("upload extra %s: %w", extra, err)
-		}
-	}
-
-	wroteLocal := destWritesLocalBin(dest, home)
-	if wroteLocal {
-		stagePrint(stderr, 4, stages, "path", "ensure ~/.local/bin on PATH")
-		if err := ensureRemoteLocalBinPATH(remote, home, false, stdout, stderr); err != nil {
-			return err
-		}
-	} else {
-		stagePrint(stderr, 4, stages, "path", "skipped (not writing ~/.local/bin)")
-	}
-
+	stagePrint(stderr, 4, stages, "path", fmt.Sprintf("%d file(s) updated", len(res.PathUpdated)))
 	fmt.Fprintln(stderr)
-	fmt.Fprintf(stdout, "installed %s → %s (%s/%s)\n", cmdName, dest.Primary, goos, goarch)
+	fmt.Fprintf(stdout, "installed %s → %s (%s/%s)\n", cmdName, res.Primary, goos, goarch)
 	return nil
+}
+
+// printInstallDryRunPlan reports what the server would do with the binary.
+func printInstallDryRunPlan(stdout, stderr io.Writer, item installplan.Item, goos, goarch string, res installpkg.Result) {
+	envPrefix := fmt.Sprintf("GOOS=%s GOARCH=%s", goos, goarch)
+	if goos != runtime.GOOS || goarch != runtime.GOARCH {
+		envPrefix += " CGO_ENABLED=0"
+	}
+	switch item.Method {
+	case installplan.MethodGoInstall:
+		stageDetail(stderr, 2, 4, "would: %s go build -o <staging>/%s %s", envPrefix, item.BinName, item.RelPath)
+	case installplan.MethodGoRunInstall:
+		stageDetail(stderr, 2, 4, "would: INSTALL_GOOS=%s INSTALL_GOARCH=%s INSTALL_TO_DIR=<staging> go run %s",
+			goos, goarch, item.RelPath)
+	}
+	stageDetail(stderr, 3, 4, "would: upload %s → %s", item.BinName, res.Primary)
+	for _, extra := range res.Extras {
+		stageDetail(stderr, 3, 4, "would: also %s", extra)
+	}
+	stageDetail(stderr, 4, 4, "would: ensure ~/.local/bin on PATH in the user's shell profiles")
+	_ = stdout
 }
 
 const installTargetTimeout = 2 * time.Second
@@ -349,40 +344,4 @@ func stageDetail(w io.Writer, n, total int, format string, args ...any) {
 	prefix := fmt.Sprintf("[%d/%d] ", n, total)
 	indent := strings.Repeat(" ", len(prefix))
 	fmt.Fprintf(w, indent+format+"\n", args...)
-}
-
-func printInstallDryRun(stdout, stderr io.Writer, item installplan.Item, goos, goarch string, dest remoteInstallDest, remote installRemote, home string) error {
-	envPrefix := fmt.Sprintf("GOOS=%s GOARCH=%s", goos, goarch)
-	if goos != runtime.GOOS || goarch != runtime.GOARCH {
-		envPrefix += " CGO_ENABLED=0"
-	}
-	switch item.Method {
-	case installplan.MethodGoInstall:
-		stagePrint(stderr, 2, 4, "build", goos+"/"+goarch)
-		stageDetail(stderr, 2, 4, "would: %s go build -o <staging>/%s %s", envPrefix, item.BinName, item.RelPath)
-	case installplan.MethodGoRunInstall:
-		stagePrint(stderr, 2, 4, "build", goos+"/"+goarch)
-		stageDetail(stderr, 2, 4, "would: INSTALL_GOOS=%s INSTALL_GOARCH=%s INSTALL_TO_DIR=<staging> go run %s", goos, goarch, item.RelPath)
-	default:
-		return fmt.Errorf("unknown install method %q", item.Method)
-	}
-
-	stagePrint(stderr, 3, 4, "upload", "→ "+dest.Primary)
-	stageDetail(stderr, 3, 4, "would: upload %s → %s (the user's ~/.local/bin)", item.BinName, dest.Primary)
-	for _, extra := range dest.Extras {
-		stageDetail(stderr, 3, 4, "would: also %s", extra)
-	}
-
-	if destWritesLocalBin(dest, home) {
-		stagePrint(stderr, 4, 4, "path", "ensure ~/.local/bin on PATH")
-		if err := ensureRemoteLocalBinPATH(remote, home, true, stdout, stderr); err != nil {
-			fmt.Fprintf(stderr, "warning: probe PATH rc: %v\n", err)
-		}
-	} else {
-		stagePrint(stderr, 4, 4, "path", "skipped (not writing ~/.local/bin)")
-	}
-
-	fmt.Fprintln(stderr)
-	fmt.Fprintf(stdout, "would: install %s → %s (%s/%s)\n", item.BinName, dest.Primary, goos, goarch)
-	return nil
 }

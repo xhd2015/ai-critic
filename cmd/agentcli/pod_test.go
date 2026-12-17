@@ -28,6 +28,116 @@ type fakePodServer struct {
 	installCalls []string
 	installFail  map[string]bool
 	created      map[string]bool
+	profiles     map[string]map[string]string
+}
+
+// handleUsers answers the account endpoint: it records what was asked and marks
+// the accounts as present, the way the server would after useradd.
+func (f *fakePodServer) handleUsers(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DryRun bool `json:"dry_run"`
+		Users  []struct {
+			Name   string   `json:"name"`
+			Groups []string `json:"groups"`
+			Shell  string   `json:"shell"`
+		} `json:"users"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	w.Header().Set("Content-Type", "text/event-stream")
+	flusher, _ := w.(http.Flusher)
+	type result struct {
+		Name    string   `json:"name"`
+		Existed bool     `json:"existed"`
+		Created bool     `json:"created"`
+		OK      bool     `json:"ok"`
+		Groups  []string `json:"groups_added,omitempty"`
+	}
+	var results []result
+	for _, u := range req.Users {
+		f.mu.Lock()
+		already := f.created[u.Name]
+		if !req.DryRun && !already {
+			if f.created == nil {
+				f.created = map[string]bool{}
+			}
+			f.created[u.Name] = true
+			f.addScope(u.Name)
+		}
+		f.mu.Unlock()
+		if req.DryRun {
+			fmt.Fprintf(w, "data: %s\n\n", `{"type":"log","message":"user      would create `+u.Name+`","verbatim":true}`)
+			results = append(results, result{Name: u.Name, OK: true})
+			continue
+		}
+		if already {
+			fmt.Fprintf(w, "data: %s\n\n", `{"type":"log","message":"user      `+u.Name+` already exists","verbatim":true}`)
+			results = append(results, result{Name: u.Name, Existed: true, OK: true})
+			continue
+		}
+		fmt.Fprintf(w, "data: %s\n\n", `{"type":"log","message":"user      created `+u.Name+`","verbatim":true}`)
+		results = append(results, result{Name: u.Name, Created: true, OK: true, Groups: u.Groups})
+	}
+	flusher.Flush()
+	done, _ := json.Marshal(map[string]any{"type": "done", "document": map[string]any{"users": results, "dry_run": req.DryRun}})
+	fmt.Fprintf(w, "data: %s\n\n", done)
+	flusher.Flush()
+}
+
+// handleProfile answers the login-environment endpoint from the state this fake
+// keeps, so a test can pretend a profile took effect.
+func (f *fakePodServer) handleProfile(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Apply  bool `json:"apply"`
+		DryRun bool `json:"dry_run"`
+		Users  []struct {
+			Name string            `json:"name"`
+			Env  map[string]string `json:"env"`
+			Path []string          `json:"path"`
+		} `json:"users"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	w.Header().Set("Content-Type", "text/event-stream")
+	flusher, _ := w.(http.Flusher)
+	type profile struct {
+		Name         string            `json:"name"`
+		Home         string            `json:"home"`
+		Env          map[string]string `json:"env,omitempty"`
+		Path         []string          `json:"path,omitempty"`
+		StillMissing []string          `json:"still_missing,omitempty"`
+		Effective    bool              `json:"effective"`
+		Patched      []string          `json:"patched,omitempty"`
+	}
+	var out []profile
+	for _, u := range req.Users {
+		p := profile{Name: u.Name, Home: "/work/users/" + u.Name, Effective: true}
+		f.mu.Lock()
+		observed := f.profiles[u.Name]
+		if observed == nil && !req.DryRun && req.Apply {
+			observed = map[string]string{}
+			f.profiles[u.Name] = observed
+		}
+		f.mu.Unlock()
+		for k, v := range observed {
+			if p.Env == nil {
+				p.Env = map[string]string{}
+			}
+			p.Env[k] = v
+		}
+		for k := range u.Env {
+			if _, ok := observed[k]; !ok && !req.DryRun {
+				p.StillMissing = append(p.StillMissing, "env "+k)
+				p.Effective = false
+			}
+		}
+		if !req.DryRun && req.Apply {
+			p.Patched = []string{"/work/users/" + u.Name + "/.bash_profile"}
+		}
+		out = append(out, p)
+	}
+	flusher.Flush()
+	done, _ := json.Marshal(map[string]any{"type": "done", "document": map[string]any{"users": out}})
+	fmt.Fprintf(w, "data: %s\n\n", done)
+	flusher.Flush()
 }
 
 // addScope makes a created user visible in the next info all document, the way
@@ -74,6 +184,7 @@ func newFakePodServer(t *testing.T) *fakePodServer {
 			{Name: "docker", Category: tools.CategoryVirtualization, AutoInstallCmd: "install docker"},
 		},
 		installFail: map[string]bool{},
+		profiles:    map[string]map[string]string{},
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.server.Close)
@@ -82,6 +193,10 @@ func newFakePodServer(t *testing.T) *fakePodServer {
 
 func (f *fakePodServer) handle(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
+	case "/api/remote-agent/pod/users/stream":
+		f.handleUsers(w, r)
+	case "/api/remote-agent/pod/profile/stream":
+		f.handleProfile(w, r)
 	case "/ping":
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("pong"))
@@ -387,8 +502,8 @@ func TestPodApplyDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"[1/5] server",
-		"would create user new-user",
+		"[1/6] server",
+		"would create new-user",
 		"would install",
 		"skipped (dry run)",
 	} {
@@ -435,7 +550,7 @@ func TestPodApplyCreatesUserAndInstallsExtra(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apply: %v\n%s", err, stdout)
 	}
-	if !strings.Contains(stdout, "created user new-user") {
+	if !strings.Contains(stdout, "created new-user") {
 		t.Fatalf("stdout = %q", stdout)
 	}
 	if len(f.installCalls) != 1 || f.installCalls[0] != "docker" {

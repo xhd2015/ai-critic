@@ -1,13 +1,13 @@
 package agentcli
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/xhd2015/ai-critic/client"
 	"github.com/xhd2015/ai-critic/cmd/agentcli/streamcmd"
+	podpkg "github.com/xhd2015/ai-critic/server/pod"
 	"github.com/xhd2015/ai-critic/server/tools"
 	lessflags "github.com/xhd2015/less-flags"
 )
@@ -80,18 +81,18 @@ type podSpecUser struct {
 	Name   string   `json:"name"`
 	Groups []string `json:"groups,omitempty"`
 	Shell  string   `json:"shell,omitempty"`
+	// Env and Path are what the login shell of this user should produce. "~"
+	// stands for that user's own home, so one spec works for any user.
+	Env  map[string]string `json:"env,omitempty"`
+	Path []string          `json:"path,omitempty"`
 }
 
+// podSpecTools names the tools the server should have. There is no "run this
+// command" escape: a tool comes from the server's catalog (common or extra), or
+// from `install` with local Go source.
 type podSpecTools struct {
-	Common bool                `json:"common,omitempty"`
-	Extra  []string            `json:"extra,omitempty"`
-	Custom []podSpecCustomTool `json:"custom,omitempty"`
-}
-
-type podSpecCustomTool struct {
-	Name    string `json:"name"`
-	Check   string `json:"check"`
-	Install string `json:"install"`
+	Common bool     `json:"common,omitempty"`
+	Extra  []string `json:"extra,omitempty"`
 }
 
 type podSpecCheckout struct {
@@ -129,12 +130,15 @@ type podStateServer struct {
 }
 
 type podStateUser struct {
-	Name    string   `json:"name"`
-	UID     int      `json:"uid,omitempty"`
-	Home    string   `json:"home,omitempty"`
-	Shell   string   `json:"shell,omitempty"`
-	Tools   []string `json:"tools,omitempty"`
-	Missing []string `json:"missing,omitempty"`
+	Name    string            `json:"name"`
+	UID     int               `json:"uid,omitempty"`
+	Home    string            `json:"home,omitempty"`
+	Shell   string            `json:"shell,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	Path    []string          `json:"path,omitempty"`
+	Probed  string            `json:"probe_shell,omitempty"`
+	Tools   []string          `json:"tools,omitempty"`
+	Missing []string          `json:"missing,omitempty"`
 }
 
 type podStateTools struct {
@@ -378,6 +382,10 @@ func podCollectState(cli *client.Client) (*podState, error) {
 		st.Users = append(st.Users, u)
 	}
 
+	// The login environment of every user: the server probes it (a login shell is
+	// the only honest answer) and reports it here.
+	podFillUserProfiles(cli, st)
+
 	if resp, err := cli.GetTools(); err == nil {
 		st.Tools.Common = podCommonToolsFrom(resp.Tools)
 	}
@@ -401,6 +409,37 @@ func podCollectState(cli *client.Client) (*podState, error) {
 	st.Summary = podSummaryOf(st)
 	st.DurationMS = time.Since(started).Milliseconds()
 	return st, nil
+}
+
+// podFillUserProfiles adds each user's login env and PATH to the state. A probe
+// that fails leaves that user without env/path: the rest of the state is still
+// worth having.
+func podFillUserProfiles(cli *client.Client, st *podState) {
+	var reqs []podpkg.ProfileUserReq
+	var idx []int
+	for i, u := range st.Users {
+		if u.Name == "" {
+			continue
+		}
+		reqs = append(reqs, podpkg.ProfileUserReq{Name: u.Name})
+		idx = append(idx, i)
+	}
+	if len(reqs) == 0 {
+		return
+	}
+	results, err := cli.PodProfile(podpkg.ProfileRequest{Users: reqs}, func(client.ServerStreamEvent) {})
+	if err != nil {
+		return
+	}
+	for i, res := range results {
+		if i >= len(idx) {
+			break
+		}
+		u := &st.Users[idx[i]]
+		u.Env = res.Env
+		u.Path = res.Path
+		u.Probed = res.ProbeShell
+	}
 }
 
 // podCommonToolsFrom counts the common tools of the server's tool catalog and
@@ -555,6 +594,43 @@ func podCompare(cli *client.Client, spec *podSpec, st *podState) (podFindings, e
 		f.Users = append(f.Users, fmt.Sprintf("user %q is not in the spec", u.Name))
 	}
 
+	// Each user's login environment: the spec's ~ values expanded to that user's
+	// home, compared with what the server probed.
+	stateUsersByName := map[string]podStateUser{}
+	for _, u := range st.Users {
+		stateUsersByName[u.Name] = u
+	}
+	for _, u := range spec.Users {
+		if u.Name == "" || (len(u.Env) == 0 && len(u.Path) == 0) {
+			continue
+		}
+		got, known := stateUsersByName[u.Name]
+		if !known {
+			continue // the missing user is already reported
+		}
+		for _, key := range sortedStringKeys(u.Env) {
+			want := podExpandHome(u.Env[key], got.Home)
+			if want == "" {
+				continue
+			}
+			if got.Env[key] != want {
+				f.Users = append(f.Users, fmt.Sprintf("user %q: %s is %q, the spec says %q",
+					u.Name, key, got.Env[key], want))
+			}
+		}
+		present := map[string]bool{}
+		for _, dir := range got.Path {
+			present[dir] = true
+		}
+		for _, dir := range u.Path {
+			expanded := podExpandHome(dir, got.Home)
+			if expanded == "" || present[expanded] {
+				continue
+			}
+			f.Users = append(f.Users, fmt.Sprintf("user %q: %s is not on the login PATH", u.Name, dir))
+		}
+	}
+
 	if spec.Tools != nil {
 		if spec.Tools.Common {
 			for _, name := range st.Tools.Common.Missing {
@@ -573,15 +649,6 @@ func podCompare(cli *client.Client, spec *podSpec, st *podState) (podFindings, e
 			}
 			if !t.Installed {
 				f.Tools = append(f.Tools, fmt.Sprintf("extra tool %q is not installed", name))
-			}
-		}
-		for _, c := range spec.Tools.Custom {
-			ok, err := podCommandOK(cli, c.Check)
-			if err != nil {
-				return f, err
-			}
-			if !ok {
-				f.Tools = append(f.Tools, fmt.Sprintf("custom tool %q is not installed (check: %s)", c.Name, c.Check))
 			}
 		}
 	}
@@ -894,7 +961,11 @@ func podSpecFromState(st *podState) *podSpec {
 		if u.Name == "" || u.Name == "root" {
 			continue
 		}
-		spec.Users = append(spec.Users, podSpecUser{Name: u.Name, Groups: []string{"dev"}})
+		spec.Users = append(spec.Users, podSpecUser{
+			Name: u.Name, Groups: []string{"dev"},
+			Env:  podFoldEnv(u.Env, u.Home),
+			Path: podFoldPath(u.Path, u.Home),
+		})
 	}
 	for _, c := range st.Checkouts {
 		if c.Nested || c.Local == "" {
@@ -935,7 +1006,7 @@ func runPodApply(resolve func() (*client.Client, error), args []string) error {
 	if err != nil {
 		return err
 	}
-	const steps = 5
+	const steps = 6
 	var failures []error
 
 	fmt.Printf("[1/%d] server     ", steps)
@@ -956,7 +1027,15 @@ func runPodApply(resolve func() (*client.Client, error), args []string) error {
 		failures = append(failures, errs...)
 	}
 
-	fmt.Printf("[3/%d] tools      ", steps)
+	fmt.Printf("[3/%d] profile    ", steps)
+	if !podSpecHasProfiles(spec) {
+		fmt.Println("not specified")
+	} else {
+		fmt.Println()
+		failures = append(failures, podApplyProfiles(cli, spec.Users, dryRun)...)
+	}
+
+	fmt.Printf("[4/%d] tools      ", steps)
 	if spec.Tools == nil {
 		fmt.Println("not specified")
 	} else {
@@ -964,7 +1043,7 @@ func runPodApply(resolve func() (*client.Client, error), args []string) error {
 		failures = append(failures, podApplyTools(cli, spec.Tools, dryRun)...)
 	}
 
-	fmt.Printf("[4/%d] checkouts  ", steps)
+	fmt.Printf("[5/%d] checkouts  ", steps)
 	if len(spec.Checkouts) == 0 {
 		fmt.Println("not specified")
 	} else {
@@ -972,7 +1051,7 @@ func runPodApply(resolve func() (*client.Client, error), args []string) error {
 		failures = append(failures, podApplyCheckouts(cli, spec.Checkouts, dryRun)...)
 	}
 
-	fmt.Printf("[5/%d] verify     ", steps)
+	fmt.Printf("[6/%d] verify     ", steps)
 	if dryRun {
 		fmt.Println("skipped (dry run)")
 	} else {
@@ -1009,87 +1088,153 @@ func runPodApply(resolve func() (*client.Client, error), args []string) error {
 	return nil
 }
 
-// podApplyUsers creates the users the spec names when they are missing, and adds
-// them to the groups it asks for.
+// podApplyUsers asks the server to prepare the accounts the spec names: the
+// endpoint owns how a user is created, so nothing here builds a command.
 func podApplyUsers(cli *client.Client, users []podSpecUser, dryRun bool) (messages []string, errs []error) {
+	var reqs []podpkg.UserRequest
 	for _, u := range users {
 		name := strings.TrimSpace(u.Name)
 		if name == "" {
 			continue
 		}
-		exists, err := podUserExists(cli, name)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("user %s: %w", name, err))
-			continue
-		}
-		if !exists {
-			if dryRun {
-				messages = append(messages, fmt.Sprintf("would create user %s", name))
-				continue
-			}
-			if err := podCreateUser(cli, u); err != nil {
-				errs = append(errs, fmt.Errorf("user %s: %w", name, err))
-				continue
-			}
-			messages = append(messages, fmt.Sprintf("created user %s", name))
-			continue
-		}
-		if dryRun && len(u.Groups) > 0 {
-			continue
-		}
-		if len(u.Groups) > 0 {
-			if err := podAddUserGroups(cli, name, u.Groups); err != nil {
-				errs = append(errs, fmt.Errorf("user %s: %w", name, err))
-				continue
-			}
-		}
+		reqs = append(reqs, podpkg.UserRequest{Name: name, Groups: u.Groups, Shell: u.Shell})
 	}
-	return messages, errs
-}
-
-func podUserExists(cli *client.Client, name string) (bool, error) {
-	_, _, code, err := podExec(cli, "sh", "-c", "id -u "+shellSingleQuote(name))
+	if len(reqs) == 0 {
+		return nil, nil
+	}
+	results, err := cli.PodUsers(dryRun, reqs, func(ev client.ServerStreamEvent) {
+		if ev.Type == "log" && ev.Message != "" {
+			fmt.Println("  " + ev.Message)
+		}
+	})
 	if err != nil {
-		return false, err
+		return nil, []error{fmt.Errorf("users: %w", err)}
 	}
-	return code == 0, nil
-}
-
-func podCreateUser(cli *client.Client, u podSpecUser) error {
-	shell := u.Shell
-	if shell == "" {
-		shell = "/bin/bash"
-	}
-	script := "useradd -m -s " + shellSingleQuote(shell) + " " + shellSingleQuote(u.Name)
-	_, stderr, _, err := podExec(cli, "sh", "-c", script)
-	if err != nil {
-		return err
-	}
-	if msg := strings.TrimSpace(stderr); msg != "" {
-		return fmt.Errorf("%s", msg)
-	}
-	return podAddUserGroups(cli, u.Name, u.Groups)
-}
-
-func podAddUserGroups(cli *client.Client, name string, groups []string) error {
-	var valid []string
-	for _, g := range groups {
-		if g = strings.TrimSpace(g); g != "" {
-			valid = append(valid, g)
+	for _, res := range results {
+		switch {
+		case res.Created:
+			messages = append(messages, fmt.Sprintf("created user %s", res.Name))
+		case res.Existed:
+			messages = append(messages, fmt.Sprintf("user %s exists", res.Name))
 		}
 	}
-	if len(valid) == 0 {
+	return messages, nil
+}
+
+// podExpandHome turns "~/x" into <home>/x; the spec's values are portable that
+// way, and a comparison has to expand them first.
+func podExpandHome(value, home string) string {
+	value = strings.TrimSpace(value)
+	if value == "~" {
+		return home
+	}
+	if strings.HasPrefix(value, "~/") {
+		return path.Join(home, value[2:])
+	}
+	return value
+}
+
+// sortedStringKeys is a stable iteration order for a spec's env map.
+func sortedStringKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// podFoldPath keeps the PATH entries that are this user's own: the system base
+// directories are what every account starts with, and copying them into a spec
+// would only make it machine-specific.
+func podFoldPath(dirs []string, home string) []string {
+	var out []string
+	for _, dir := range dirs {
+		if !strings.HasPrefix(dir, home+"/") && dir != home {
+			continue
+		}
+		out = append(out, podFoldHome(dir, home))
+	}
+	return out
+}
+
+// podFoldEnv copies the variables a login shell set, folding the home directory
+// back to "~" so the spec stays portable.
+func podFoldEnv(env map[string]string, home string) map[string]string {
+	if len(env) == 0 {
 		return nil
 	}
-	script := "usermod -aG " + shellSingleQuote(strings.Join(valid, ",")) + " " + shellSingleQuote(name)
-	_, stderr, _, err := podExec(cli, "sh", "-c", script)
+	out := make(map[string]string, len(env))
+	for key, value := range env {
+		out[key] = podFoldHome(value, home)
+	}
+	return out
+}
+
+// podFoldHome replaces a leading home directory with "~".
+func podFoldHome(value, home string) string {
+	if home == "" {
+		return value
+	}
+	if value == home {
+		return "~"
+	}
+	if strings.HasPrefix(value, home+"/") {
+		return "~/" + strings.TrimPrefix(value, home+"/")
+	}
+	return value
+}
+
+// podSpecHasProfiles reports whether any user in the spec asks for env or PATH.
+func podSpecHasProfiles(spec *podSpec) bool {
+	for _, u := range spec.Users {
+		if len(u.Env) > 0 || len(u.Path) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// podApplyProfiles asks the server to make each user's login shell produce the
+// env and PATH the spec names: the server probes, patches its own block, probes
+// again, and reports what is still missing.
+func podApplyProfiles(cli *client.Client, users []podSpecUser, dryRun bool) []error {
+	var reqs []podpkg.ProfileUserReq
+	for _, u := range users {
+		if strings.TrimSpace(u.Name) == "" || (len(u.Env) == 0 && len(u.Path) == 0) {
+			continue
+		}
+		reqs = append(reqs, podpkg.ProfileUserReq{Name: u.Name, Env: u.Env, Path: u.Path})
+	}
+	if len(reqs) == 0 {
+		return nil
+	}
+	results, err := cli.PodProfile(podpkg.ProfileRequest{Apply: true, DryRun: dryRun, Users: reqs},
+		func(ev client.ServerStreamEvent) {
+			if ev.Type == "log" && ev.Message != "" {
+				fmt.Println("  " + ev.Message)
+			}
+		})
 	if err != nil {
-		return err
+		return []error{fmt.Errorf("profile: %w", err)}
 	}
-	if msg := strings.TrimSpace(stderr); msg != "" {
-		return fmt.Errorf("%s", msg)
+	var errs []error
+	for _, res := range results {
+		if res.ProbeError != "" {
+			errs = append(errs, fmt.Errorf("user %s: %s", res.Name, res.ProbeError))
+			continue
+		}
+		if len(res.StillMissing) > 0 {
+			fmt.Printf("  %-12s still missing  %s\n", res.Name, strings.Join(res.StillMissing, ", "))
+			errs = append(errs, fmt.Errorf("user %s: the login shell still misses %s",
+				res.Name, strings.Join(res.StillMissing, ", ")))
+			continue
+		}
+		if len(res.Patched) > 0 {
+			fmt.Printf("  %-12s patched  %s\n", res.Name, strings.Join(res.Patched, ", "))
+		}
 	}
-	return nil
+	return errs
 }
 
 // podApplyTools installs what the spec's tools section asks for: the common set,
@@ -1140,36 +1285,6 @@ func podApplyTools(cli *client.Client, spec *podSpecTools, dryRun bool) []error 
 			fmt.Printf("  %-12s installed\n", name)
 		}
 	}
-	for _, c := range spec.Custom {
-		ok, err := podCommandOK(cli, c.Check)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("custom tool %s: %w", c.Name, err))
-			continue
-		}
-		if ok {
-			fmt.Printf("  %-12s installed\n", c.Name)
-			continue
-		}
-		if dryRun {
-			fmt.Printf("  %-12s would run  %s\n", c.Name, c.Install)
-			continue
-		}
-		fmt.Printf("  %-12s installing  %s\n", c.Name, c.Install)
-		if _, stderr, code, err := podExec(cli, "bash", "-lc", c.Install); err != nil {
-			errs = append(errs, fmt.Errorf("custom tool %s: %w", c.Name, err))
-			continue
-		} else if code != 0 {
-			fmt.Printf("  %-12s failed  %s\n", c.Name, firstLineOf(strings.TrimSpace(stderr)))
-			errs = append(errs, fmt.Errorf("custom tool %s: exit %d", c.Name, code))
-			continue
-		}
-		if again, err := podCommandOK(cli, c.Check); err != nil || !again {
-			fmt.Printf("  %-12s failed  the check still fails\n", c.Name)
-			errs = append(errs, fmt.Errorf("custom tool %s: check still fails", c.Name))
-			continue
-		}
-		fmt.Printf("  %-12s installed\n", c.Name)
-	}
 	return errs
 }
 
@@ -1202,33 +1317,4 @@ func podApplyCheckouts(cli *client.Client, checkouts []podSpecCheckout, dryRun b
 		}
 	}
 	return errs
-}
-
-// podCommandOK runs one check command on the server and reports whether it
-// succeeded.
-func podCommandOK(cli *client.Client, command string) (bool, error) {
-	command = strings.TrimSpace(command)
-	if command == "" {
-		return false, nil
-	}
-	_, _, code, err := podExec(cli, "bash", "-lc", command)
-	if err != nil {
-		return false, err
-	}
-	return code == 0, nil
-}
-
-// podExec runs argv on the server as its own user, collecting stdout, stderr and
-// the exit code.
-func podExec(cli *client.Client, argv ...string) (stdout, stderr string, code int, err error) {
-	var outBuf, errBuf bytes.Buffer
-	code, err = cli.Exec(client.ExecRequest{Argv: argv}, func(ev client.ExecEvent) {
-		switch ev.Type {
-		case "stdout":
-			outBuf.WriteString(ev.Data)
-		case "stderr":
-			errBuf.WriteString(ev.Data)
-		}
-	})
-	return outBuf.String(), errBuf.String(), code, err
 }

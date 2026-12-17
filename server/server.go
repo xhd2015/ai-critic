@@ -57,6 +57,7 @@ import (
 	servergomod "github.com/xhd2015/ai-critic/server/gomod"
 	serverhostmon "github.com/xhd2015/ai-critic/server/hostmon"
 	serverhostsvc "github.com/xhd2015/ai-critic/server/hostservices"
+	"github.com/xhd2015/ai-critic/server/install"
 	"github.com/xhd2015/ai-critic/server/keepalive"
 	"github.com/xhd2015/ai-critic/server/localadhoc"
 	"github.com/xhd2015/ai-critic/server/localclipboard"
@@ -70,7 +71,9 @@ import (
 	servermachinebackup "github.com/xhd2015/ai-critic/server/machinebackup"
 	"github.com/xhd2015/ai-critic/server/mockups"
 	openclawapi "github.com/xhd2015/ai-critic/server/openclaw"
+	"github.com/xhd2015/ai-critic/server/pod"
 	serverprocmon "github.com/xhd2015/ai-critic/server/procmon"
+	"github.com/xhd2015/ai-critic/server/projectinfo"
 	serverprojectpull "github.com/xhd2015/ai-critic/server/projectpull"
 	"github.com/xhd2015/ai-critic/server/projects"
 	"github.com/xhd2015/ai-critic/server/proxy/httpproxy"
@@ -658,6 +661,12 @@ func RegisterAPI(mux *http.ServeMux) error {
 
 	// Tools diagnostics API
 	tools.RegisterAPI(mux)
+	// Pod desired state (remote-agent pod): profile probe/patch and user accounts.
+	pod.RegisterAPI(mux)
+	// Install a locally built binary as a pod user (remote-agent install).
+	install.RegisterAPI(mux)
+	// Git facts about a checkout (remote-agent project).
+	projectinfo.RegisterAPI(mux)
 
 	// Cloudflare settings API
 	cloudflareSettings.RegisterAPI(mux)

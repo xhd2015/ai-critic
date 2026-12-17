@@ -225,3 +225,15 @@ func pathString(dirs []PathDir) string {
 	}
 	return strings.Join(parts, ":")
 }
+
+// LookupUsers resolves the users named, or (names empty) the same set the tool
+// inventory reports when it is asked for all users. Exported so other server
+// features resolve a user exactly the way the inventory does.
+func LookupUsers(names []string) ([]User, error) {
+	return resolveUsers(len(names) == 0, names)
+}
+
+// HomeEntries are the per-user install locations under a home directory.
+func HomeEntries() []string {
+	return append([]string(nil), homePathDirs...)
+}

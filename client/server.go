@@ -477,6 +477,57 @@ func (c *Client) getJSONContext(ctx context.Context, path string, out any) error
 	return nil
 }
 
+// streamSSERequest consumes an SSE response for a request the caller built (a
+// multipart upload, for instance) and returns the done frame.
+func (c *Client) streamSSERequest(req *http.Request, handler func(ServerStreamEvent)) (*SSEStreamResult, error) {
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, readAPIError(resp)
+	}
+	var result SSEStreamResult
+	var resultErr error
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	sawDone := false
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var ev ServerStreamEvent
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
+			return nil, fmt.Errorf("decode stream event: %w", err)
+		}
+		if handler != nil {
+			handler(ev)
+		}
+		switch ev.Type {
+		case "done":
+			sawDone = true
+			var done map[string]interface{}
+			raw, _ := json.Marshal(ev)
+			_ = json.Unmarshal(raw, &done)
+			result.Done = done
+		case "error":
+			resultErr = errors.New(defaultStreamError(ev.Message, "stream failed"))
+		}
+		if resultErr != nil {
+			return nil, resultErr
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read stream: %w", err)
+	}
+	if !sawDone {
+		return nil, fmt.Errorf("the stream ended without a done event")
+	}
+	return &result, nil
+}
+
 func (c *Client) StreamSSE(path string, body any, handler func(ServerStreamEvent)) error {
 	var resultErr error
 	err := c.postSSEJSON(path, body, handler, func(ev ServerStreamEvent) error {

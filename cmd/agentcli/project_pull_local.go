@@ -328,11 +328,6 @@ func resolveRemoteBranch(cli *client.Client, project *client.ProjectInfo) (strin
 	return branch, nil
 }
 
-func remoteRefExists(cli *client.Client, dir, ref string) bool {
-	_, code, err := remoteGitOutput(cli, dir, "show-ref", "--verify", ref)
-	return err == nil && code == 0
-}
-
 func resolvePullLocalPath(cli *client.Client, project *client.ProjectInfo, flagPath string) (string, bool, error) {
 	if flagPath != "" {
 		abs, err := filepath.Abs(flagPath)

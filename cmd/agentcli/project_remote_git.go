@@ -5,39 +5,40 @@ import (
 	"strings"
 
 	"github.com/xhd2015/ai-critic/client"
+	"github.com/xhd2015/ai-critic/server/projectinfo"
 )
 
-func remoteGitOutput(cli *client.Client, dir string, args ...string) (string, int, error) {
-	argv := append([]string{"git", "-C", dir}, args...)
-	var buf strings.Builder
-	code, err := cli.Exec(client.ExecRequest{Argv: argv}, func(ev client.ExecEvent) {
-		switch ev.Type {
-		case "stdout", "stderr":
-			buf.WriteString(ev.Data)
-		}
-	})
-	return buf.String(), code, err
-}
-
-func remoteGitMust(cli *client.Client, dir string, args ...string) (string, error) {
-	out, code, err := remoteGitOutput(cli, dir, args...)
+// remoteGitInfo asks the server for the facts about a checkout: its origin url
+// and whether a ref exists. The client asks for facts, never for a git command.
+func remoteGitInfo(cli *client.Client, dir string) (projectinfo.Response, error) {
+	res, err := cli.ProjectGitInfo(projectinfo.Request{Dir: dir})
 	if err != nil {
-		return "", err
+		return projectinfo.Response{}, err
 	}
-	if code != 0 {
-		return "", fmt.Errorf("remote git %v failed (exit %d): %s", args, code, strings.TrimSpace(out))
-	}
-	return out, nil
+	return *res, nil
 }
 
+// remoteGitOriginURL answers the checkout's origin url.
 func remoteGitOriginURL(cli *client.Client, dir string) (string, error) {
-	out, err := remoteGitMust(cli, dir, "remote", "get-url", "origin")
+	res, err := remoteGitInfo(cli, dir)
 	if err != nil {
 		return "", fmt.Errorf("read remote git origin: %w", err)
 	}
-	origin := strings.TrimSpace(out)
-	if origin == "" {
+	if origin := strings.TrimSpace(res.Origin); origin != "" {
+		return origin, nil
+	}
+	if res.OriginErr != "" {
 		return "", fmt.Errorf("remote repository has no origin remote")
 	}
-	return origin, nil
+	return "", fmt.Errorf("remote repository has no origin remote")
+}
+
+// remoteRefExists reports whether a ref exists in the remote checkout. A failed
+// lookup answers false: the caller only branches on "is it there".
+func remoteRefExists(cli *client.Client, dir, ref string) bool {
+	res, err := cli.ProjectGitInfo(projectinfo.Request{Dir: dir, Ref: ref})
+	if err != nil {
+		return false
+	}
+	return res.RefExists
 }
