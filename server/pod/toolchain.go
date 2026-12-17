@@ -267,7 +267,7 @@ func toolchainDir(home, tool, resolved string) string {
 		}
 		return filepath.Join(home, "toolchains", "go"+resolved)
 	}
-	return filepath.Join(home, "toolchains", fmt.Sprintf("node-v%s-%s-%s", resolved, goos(), goarch()))
+	return filepath.Join(home, "toolchains", fmt.Sprintf("node-v%s-%s-%s", resolved, goos(), nodeArch()))
 }
 
 // ensureToolchain checks one toolchain and installs it when asked. A dry run
@@ -283,14 +283,12 @@ func ensureToolchain(u toolinfo.User, tool, version string, apply, dryRun bool, 
 	info.Resolved = resolved
 	info.Dir = toolchainDir(u.Home, tool, resolved)
 
-	installed := installedVersion(u, tool, info.Dir)
-	if installed != "" && strings.HasPrefix(installed, version) {
+	// Any release in the requested series that is already on disk satisfies the
+	// spec: asking for "24" does not mean chasing each new 24.x every apply.
+	if existing, ok := installedInSeries(u, tool, version); ok {
 		info.OK = true
-		emit(fmt.Sprintf("toolchain %s %s %s — already installed (%s)", u.Name, tool, version, info.Dir))
-		return info
-	}
-	if installed != "" && versionMatches(installed, version) {
-		info.OK = true
+		info.Dir = existing.Dir
+		info.Resolved = existing.Resolved
 		emit(fmt.Sprintf("toolchain %s %s %s — already installed (%s)", u.Name, tool, version, info.Dir))
 		return info
 	}
@@ -313,6 +311,17 @@ func ensureToolchain(u toolinfo.User, tool, version string, apply, dryRun bool, 
 	info.OK = true
 	emit(fmt.Sprintf("toolchain %s %s %s — installed (%s)", u.Name, tool, version, info.Dir))
 	return info
+}
+
+// installedInSeries looks through the user's toolchains directory for a release of
+// the tool that matches the requested version (exact or series).
+func installedInSeries(u toolinfo.User, tool, version string) (ToolchainInfo, bool) {
+	for _, tc := range observeToolchains(u) {
+		if tc.Tool == tool && tc.OK && versionMatches(tc.Resolved, version) {
+			return tc, true
+		}
+	}
+	return ToolchainInfo{}, false
 }
 
 // versionMatches reports whether an installed version satisfies a spec version:
@@ -459,7 +468,7 @@ func installToolchain(u toolinfo.User, tool, version, dir string) error {
 		url = fmt.Sprintf("https://go.dev/dl/go%s.%s-%s.tar.gz", version, goos(), goarch())
 		strip = "--strip-components=1"
 	case "node":
-		url = fmt.Sprintf("https://nodejs.org/dist/v%s/node-v%s-%s-%s.tar.xz", version, version, goos(), goarch())
+		url = fmt.Sprintf("https://nodejs.org/dist/v%s/node-v%s-%s-%s.tar.xz", version, version, goos(), nodeArch())
 		strip = "--strip-components=1"
 	default:
 		return fmt.Errorf("unknown toolchain %q", tool)
@@ -634,9 +643,23 @@ func httpGet(url string, timeout time.Duration) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
 
-// goos and goarch name the platform the download URLs use.
+// goos and goarch name the platform the download URLs use. Go's arch names are
+// not the ones nodejs.org uses (amd64 → x64).
 func goos() string   { return runtime.GOOS }
 func goarch() string { return runtime.GOARCH }
+
+// nodeArch is the architecture token nodejs.org puts in its tarball names.
+func nodeArch() string {
+	switch runtime.GOARCH {
+	case "amd64":
+		return "x64"
+	case "386":
+		return "x86"
+	case "arm":
+		return "armv7l"
+	}
+	return runtime.GOARCH
+}
 
 func firstLine(s string) string {
 	s = strings.TrimSpace(s)

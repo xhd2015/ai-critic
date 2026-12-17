@@ -92,11 +92,17 @@ func EnsureUser(req UserRequest, dryRun bool, emit func(string)) (UserResult, er
 	if len(req.Groups) == 0 {
 		return res, nil
 	}
-	if dryRun {
-		emit(fmt.Sprintf("user      would add %s to %s", req.Name, strings.Join(req.Groups, ",")))
+	// Groups are only added when the account is not in them already.
+	missing := missingGroups(req.Name, req.Groups)
+	if len(missing) == 0 {
+		emit(fmt.Sprintf("user      %s is already in %s", req.Name, strings.Join(req.Groups, ",")))
 		return res, nil
 	}
-	args := []string{"-aG", strings.Join(req.Groups, ","), req.Name}
+	if dryRun {
+		emit(fmt.Sprintf("user      would add %s to %s", req.Name, strings.Join(missing, ",")))
+		return res, nil
+	}
+	args := []string{"-aG", strings.Join(missing, ","), req.Name}
 	if out, err := runCommand("usermod", args...); err != nil {
 		res.OK = false
 		res.Error = strings.TrimSpace(out + " " + err.Error())
@@ -105,6 +111,25 @@ func EnsureUser(req UserRequest, dryRun bool, emit func(string)) (UserResult, er
 	res.GroupsAdded = append([]string(nil), req.Groups...)
 	emit(fmt.Sprintf("user      %s added to %s", req.Name, strings.Join(req.Groups, ",")))
 	return res, nil
+}
+
+// missingGroups answers which of the groups the account is not in yet.
+func missingGroups(name string, groups []string) []string {
+	out, err := runCommand("id", "-nG", name)
+	if err != nil {
+		return append([]string(nil), groups...)
+	}
+	have := map[string]bool{}
+	for _, g := range strings.Fields(out) {
+		have[g] = true
+	}
+	var missing []string
+	for _, g := range groups {
+		if !have[g] {
+			missing = append(missing, g)
+		}
+	}
+	return missing
 }
 
 // runCommand runs one argv and answers its combined output.
