@@ -75,8 +75,8 @@ func TestRenderBlock(t *testing.T) {
 	block := renderBlock(home, want, []string{"GOROOT"}, []string{"~/toolchains/go1.19/bin"})
 	for _, wantLine := range []string{
 		blockBegin,
-		`export GOROOT='/work/users/u/toolchains/go1.19'`,
-		`export PATH="/work/users/u/toolchains/go1.19/bin:$PATH"`,
+		`export GOROOT="$HOME/toolchains/go1.19"`,
+		`export PATH="$HOME/toolchains/go1.19/bin:$PATH"`,
 		blockEnd,
 	} {
 		if !strings.Contains(block, wantLine) {

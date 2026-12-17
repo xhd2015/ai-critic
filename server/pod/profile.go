@@ -381,19 +381,43 @@ func renderBlock(home string, want ProfileUserReq, missingEnv, missingPath []str
 	var lines []string
 	lines = append(lines, blockBegin)
 	for _, key := range missingEnv {
-		lines = append(lines, fmt.Sprintf("export %s=%s", key, shellQuote(ExpandHome(want.Env[key], home))))
+		lines = append(lines, fmt.Sprintf("export %s=%s", key, blockValue(ExpandHome(want.Env[key], home), home)))
 	}
 	if len(missingPath) > 0 {
 		// Inside double quotes so "$PATH" still expands; every character that
 		// would otherwise be interpreted is escaped.
 		dirs := make([]string, 0, len(missingPath))
 		for _, dir := range missingPath {
-			dirs = append(dirs, doubleQuoteSafe(ExpandHome(dir, home)))
+			dirs = append(dirs, homePrefix(ExpandHome(dir, home), home))
 		}
 		lines = append(lines, `export PATH="`+strings.Join(dirs, ":")+`:$PATH"`)
 	}
 	lines = append(lines, blockEnd)
 	return strings.Join(lines, "\n") + "\n"
+}
+
+// blockValue renders one value for the block: a path under the user's home is
+// written as "$HOME/…" (double-quoted, so it expands), anything else single
+// quoted. The block then survives a home directory that moves.
+func blockValue(value, home string) string {
+	if rest, ok := strings.CutPrefix(value, home+"/"); ok {
+		return `"$HOME/` + doubleQuoteSafe(rest) + `"`
+	}
+	if value == home {
+		return `"$HOME"`
+	}
+	return shellQuote(value)
+}
+
+// homePrefix is blockValue without the surrounding quotes, for the PATH list.
+func homePrefix(value, home string) string {
+	if rest, ok := strings.CutPrefix(value, home+"/"); ok {
+		return `$HOME/` + doubleQuoteSafe(rest)
+	}
+	if value == home {
+		return `$HOME`
+	}
+	return doubleQuoteSafe(value)
 }
 
 func shellQuote(value string) string {
