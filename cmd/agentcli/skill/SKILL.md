@@ -30,6 +30,7 @@ remote-agent skill --list
 - Another server than the default → its alias wrapper (`xdev-agent exec …`)
 - Go module cache via GOPROXY (`go` topic), not a mounted network FS
 - Expose a running port at a domain the user names → `port mapping` (`port` topic)
+- Reach a server port from this machine without exposing it → `port forward` (`port` topic)
 - First ai-critic on a **new** Linux host (no `/ping` yet) → `initialize-new-server`
 
 ## When not to use

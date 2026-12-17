@@ -37,6 +37,13 @@ Subcommands:
 
   visit stop <id|port>
       Stop an active ad-hoc visit by session id or local port.
+
+  forward --local [host:]<port> --remote [host:]port [--timeout SEC] [--json] [-q] [-v]
+      Tunnel one local TCP port through the server's WebSocket endpoint to a
+      port the pod can reach, and stay in the foreground until Ctrl-C.
+      --local host defaults to 127.0.0.1 plus [::1]; ":PORT" = every address.
+      --remote host defaults to 127.0.0.1 on the pod (a host:port there makes the
+      pod a jump host). Both flags are required, once each.
 `, active.Name)
 }
 
@@ -141,6 +148,8 @@ func runPort(resolve func() (*client.Client, error), args []string) error {
 		return runPortMapping(resolve, rest)
 	case "visit":
 		return runPortVisit(resolve, rest)
+	case "forward":
+		return runPortForward(resolve, rest)
 	case "-h", "--help":
 		fmt.Print(portHelpText())
 		return nil

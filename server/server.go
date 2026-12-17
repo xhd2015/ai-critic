@@ -95,6 +95,7 @@ import (
 	"github.com/xhd2015/ai-critic/server/subprocess"
 	"github.com/xhd2015/ai-critic/server/systemservices"
 	"github.com/xhd2015/ai-critic/server/tccgate"
+	tcpforward "github.com/xhd2015/ai-critic/server/tcpforward"
 	"github.com/xhd2015/ai-critic/server/terminal"
 	"github.com/xhd2015/ai-critic/server/textconvert"
 	"github.com/xhd2015/ai-critic/server/tmpcred"
@@ -618,6 +619,10 @@ func RegisterAPI(mux *http.ServeMux) error {
 	}
 
 	portforward.RegisterAPI(mux)
+
+	// TCP over WebSocket: a local port tunneled through this server to a port it
+	// can reach (remote-agent port forward).
+	tcpforward.RegisterAPI(mux)
 
 	// Ad-hoc port visits (idle reverse-proxy hop + tunnel)
 	visitMgr := portforward.GetDefaultVisitSessionManager()

@@ -1,9 +1,10 @@
 ---
 name: remote-agent/port
 description: >-
-  Publish a server port at a public hostname: persistent `port mapping
-  add/list/update/delete`, short-lived `port visit`, and `port list` for what
-  is listening. Owned Cloudflare domain, no origin cloudflared needed.
+  Publish a server port at a public hostname (`port mapping`, `port visit`),
+  list what is listening (`port list`), and tunnel a local port into the
+  server's network over WebSocket (`port forward`). Owned Cloudflare domain, no
+  origin cloudflared needed.
 ---
 
 # Port
@@ -131,3 +132,28 @@ landed in that managed config, and let propagation finish.
 
 **Note.** Topics are `go:embed`-ed into the binary: an already-installed
 `local-agent` keeps showing the old topic list until it is rebuilt.
+
+## forward
+
+The opposite direction from a mapping: instead of exposing a server port, a
+**local** port is tunneled to a port the server can reach, over the server's own
+WebSocket endpoint (`/api/remote-agent/tcp`). The server does the dialing, so
+`--remote db.uat:5432` makes the server a jump host for anything it can reach.
+
+```bash
+remote-agent port forward --local 15000 --remote 15000      # local 15000 -> server 127.0.0.1:15000
+remote-agent port forward --local 15432 --remote pg:5432    # server dials pg:5432
+remote-agent port forward --local :15000 --remote 15000     # listen on every local address (warns)
+```
+
+- `--local [host:]<port>`: a bare port listens on `127.0.0.1` **and** `[::1]`, so
+  `localhost` and `127.0.0.1` both work; `:PORT` is every local address; `0`
+  picks a free port and prints it.
+- `--remote [host:]port`: a bare port (or `:port`) is the server's own loopback.
+- Both flags are required, once each. The command blocks in the foreground and
+  stops on Ctrl-C (`--timeout SEC` for scripts).
+- It logs per connection: `accepted #1 <peer>`, `connected #1 <peer> -> <target>`,
+  `closed #1 <peer> 1.2s, sent 2.4 KiB, received 812 B`; `-q` drops those lines,
+  `-v` adds the WebSocket handshake time, `--json` emits events instead.
+- A target the server cannot dial is a `warning:` for that connection only; the
+  listener keeps running.
