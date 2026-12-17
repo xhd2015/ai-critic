@@ -1,6 +1,7 @@
 package agentcli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha1"
@@ -236,7 +237,7 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		Excludes:    excludesWithDefaults(parsed.Excludes),
 		DryRun:      true,
 		Facts:       &httpFacts{cli: cli, user: parsed.User},
-		Fetcher:     &httpFetcher{cli: cli},
+		Fetcher:     &httpFetcher{cli: cli, quiet: parsed.JSON},
 		Uploader:    &httpUploader{cli: cli},
 		Initializer: &httpInitializer{cli: cli, user: parsed.User},
 	})
@@ -435,7 +436,7 @@ func syncOnce(cli *client.Client, parsed gitP2PArgs, o syncOnceOptions) (gitp2p.
 		ScratchDir:  scratchCacheDir(parsed.Local, parsed.Remote),
 		OnStage:     o.stage,
 		Facts:       &httpFacts{cli: cli, user: parsed.User},
-		Fetcher:     &httpFetcher{cli: cli},
+		Fetcher:     &httpFetcher{cli: cli, quiet: o.quiet},
 		Uploader:    &httpUploader{cli: cli, quiet: o.quiet},
 		Claimer:     &httpClaimer{cli: cli, user: parsed.User},
 		Initializer: &httpInitializer{cli: cli, user: parsed.User, quiet: o.quiet},
@@ -474,6 +475,9 @@ func (p *syncStagePrinter) onStage(stage string, res gitp2p.SyncResult) {
 			fmt.Println(line)
 		}
 		fmt.Printf("mapped   %s\n", mappedLine(res))
+	case "fetching":
+		// The remote has commits this machine lacks; the objects are on their way.
+		fmt.Printf("fetch    %s\n", shortSHA(res.Remote.Head))
 	case "sending":
 		warnBranchMismatch(p.parsed.Local, res.Remote)
 		verb := verbFor(p.parsed.Action)
@@ -1177,11 +1181,15 @@ func (p *httpFacts) Facts(ctx context.Context, remotePath string, req gitp2p.Fac
 }
 
 // httpFetcher fetches one commit through the server's git endpoint.
-type httpFetcher struct{ cli *client.Client }
+type httpFetcher struct {
+	cli   *client.Client
+	quiet bool
+}
 
-func (f *httpFetcher) Fetch(ctx context.Context, remotePath, sha, dstDir string) error {
-	remote := fmt.Sprintf("%s/api/gitp2p/%s",
-		strings.TrimRight(f.cli.Server, "/"), gitp2p.EncodeRepo(remotePath))
+// fetchArgs is the argv of one fetch from the server. A big repository takes
+// minutes over the wire, so unless the run is quiet git is asked to report its
+// progress and the default --quiet is left out.
+func (f *httpFetcher) fetchArgs(remote, sha, dstDir string) []string {
 	args := []string{"-C", dstDir,
 		// A stalled connection must fail instead of hanging the command.
 		"-c", "http.lowSpeedLimit=1000",
@@ -1190,15 +1198,115 @@ func (f *httpFetcher) Fetch(ctx context.Context, remotePath, sha, dstDir string)
 	if f.cli.Token != "" {
 		args = append(args, "-c", "http.extraHeader=Authorization: Bearer "+f.cli.Token)
 	}
-	args = append(args, "fetch", "--quiet", remote, sha)
-
-	cmd := exec.CommandContext(ctx, "git", args...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("git fetch: %v\n%s", err, strings.TrimSpace(string(out)))
+	args = append(args, "fetch")
+	if f.quiet {
+		args = append(args, "--quiet")
+	} else {
+		args = append(args, "--progress")
 	}
+	return append(args, remote, sha)
+}
+
+func (f *httpFetcher) Fetch(ctx context.Context, remotePath, sha, dstDir string) error {
+	remote := fmt.Sprintf("%s/api/gitp2p/%s",
+		strings.TrimRight(f.cli.Server, "/"), gitp2p.EncodeRepo(remotePath))
+	cmd := exec.CommandContext(ctx, "git", f.fetchArgs(remote, sha, dstDir)...)
+	if f.quiet {
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("git fetch: %v\n%s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// git reports progress on stderr, rewriting one line with carriage returns;
+	// print it throttled, and keep the tail for the error message.
+	tail := newTailBuffer(fetchErrorTailBytes)
+	printed := printFetchProgress(stderr, os.Stdout, tail, fetchProgressInterval)
+	waitErr := cmd.Wait()
+	if waitErr != nil {
+		if msg := strings.TrimSpace(tail.String()); msg != "" {
+			return fmt.Errorf("git fetch: %v\n%s", waitErr, msg)
+		}
+		return fmt.Errorf("git fetch: %w", waitErr)
+	}
+	_ = printed
 	return nil
 }
+
+const (
+	fetchProgressInterval = 500 * time.Millisecond
+	fetchErrorTailBytes   = 4 << 10
+)
+
+// printFetchProgress prints the progress updates git writes while fetching (they
+// are separated by carriage returns, not newlines), at most one every interval —
+// except lines about the remote's own work and the final 100%, which always show.
+// It answers how many lines were printed.
+func printFetchProgress(r io.Reader, w io.Writer, tail io.Writer, interval time.Duration) int {
+	reader := bufio.NewReader(r)
+	printed := 0
+	last := time.Time{}
+	for {
+		line, err := readCRLine(reader)
+		if line != "" {
+			if tail != nil {
+				_, _ = io.WriteString(tail, line+"\n")
+			}
+			now := time.Now()
+			important := strings.HasPrefix(line, "remote:") ||
+				strings.Contains(line, "100%") ||
+				strings.Contains(line, "Resolving deltas")
+			if important || last.IsZero() || now.Sub(last) >= interval {
+				fmt.Fprintf(w, "%-9s%s\n", "fetch", line)
+				last, printed = now, printed+1
+			}
+		}
+		if err != nil {
+			return printed
+		}
+	}
+}
+
+// readCRLine reads one line terminated by either \r or \n (git's progress uses
+// carriage returns to overwrite the same line).
+func readCRLine(r *bufio.Reader) (string, error) {
+	var b strings.Builder
+	for {
+		c, err := r.ReadByte()
+		if err != nil {
+			return b.String(), err
+		}
+		if c == '\r' || c == '\n' {
+			return b.String(), nil
+		}
+		b.WriteByte(c)
+	}
+}
+
+// tailBuffer keeps the last N bytes written to it.
+type tailBuffer struct {
+	buf []byte
+	max int
+}
+
+func newTailBuffer(max int) *tailBuffer { return &tailBuffer{max: max} }
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > t.max {
+		t.buf = t.buf[len(t.buf)-t.max:]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string { return string(t.buf) }
 
 // mappingFile is where "this local checkout lives there" is remembered, so a
 // later run needs neither --remote nor --user.

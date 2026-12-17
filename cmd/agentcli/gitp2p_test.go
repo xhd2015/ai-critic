@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/xhd2015/ai-critic/client"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/gitp2p"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/pathfmt"
 )
@@ -1067,5 +1069,68 @@ func TestUploadProgressReportsBytes(t *testing.T) {
 	}
 	if !strings.Contains(out, humanBytes(int64(len(payload)))) {
 		t.Fatalf("progress does not name the size: %q", out)
+	}
+}
+
+// TestFetchArgsAskForProgress: a fetch from the pod reports its progress unless the
+// run is quiet (--json), and never carries both --quiet and --progress.
+func TestFetchArgsAskForProgress(t *testing.T) {
+	cli := client.New("http://10.0.0.1:23712", "tok")
+	loud := (&httpFetcher{cli: cli}).fetchArgs("http://10.0.0.1:23712/api/gitp2p/r", "abc123", "/tmp/dst")
+	joined := strings.Join(loud, " ")
+	for _, want := range []string{"fetch", "--progress", "http.lowSpeedLimit=1000", "http.lowSpeedTime=60", "http.extraHeader=Authorization: Bearer tok", "abc123"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("args %q missing %q", joined, want)
+		}
+	}
+	if strings.Contains(joined, "--quiet") {
+		t.Fatalf("a loud fetch must not be quiet: %q", joined)
+	}
+
+	quiet := (&httpFetcher{cli: cli, quiet: true}).fetchArgs("http://x/api/gitp2p/r", "abc123", "/tmp/dst")
+	js := strings.Join(quiet, " ")
+	if !strings.Contains(js, "--quiet") || strings.Contains(js, "--progress") {
+		t.Fatalf("quiet args = %q", js)
+	}
+}
+
+// TestPrintFetchProgress: carriage-return updates are throttled, the remote's own
+// lines and the 100% line always show, and the tail is kept for an error message.
+func TestPrintFetchProgress(t *testing.T) {
+	var stream strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&stream, "Receiving objects: %3d%% (%d/40), 1.0 MiB | 1.0 MiB/s\r", i*100/40, i)
+	}
+	stream.WriteString("\nremote: Enumerating objects: 40, done.\r\n")
+	stream.WriteString("Receiving objects: 100% (40/40), 2.0 MiB | 1.0 MiB/s, done.\r\n")
+	stream.WriteString("Resolving deltas: 100% (3/3), completed with 3 local objects.\r\n")
+
+	var out, tail bytes.Buffer
+	printed := printFetchProgress(strings.NewReader(stream.String()), &out, &tail, time.Hour)
+	if printed >= 40 {
+		t.Fatalf("progress was not throttled: %d lines", printed)
+	}
+	got := out.String()
+	if !strings.Contains(got, "fetch    remote: Enumerating objects: 40, done.") {
+		t.Fatalf("remote line missing from %q", got)
+	}
+	if !strings.Contains(got, "100% (40/40)") || !strings.Contains(got, "Resolving deltas") {
+		t.Fatalf("final lines missing from %q", got)
+	}
+	if !strings.Contains(tail.String(), "Resolving deltas") {
+		t.Fatalf("tail = %q", tail.String())
+	}
+}
+
+// TestTailBufferKeepsTheEnd: the error message carries what git said last.
+func TestTailBufferKeepsTheEnd(t *testing.T) {
+	tail := newTailBuffer(16)
+	tail.Write([]byte("0123456789abcdef"))
+	tail.Write([]byte("XYZ"))
+	if got := tail.String(); got != "3456789abcdefXYZ" {
+		t.Fatalf("tail = %q", got)
+	}
+	if !strings.HasSuffix(tail.String(), "XYZ") {
+		t.Fatalf("the newest bytes were dropped: %q", tail.String())
 	}
 }
