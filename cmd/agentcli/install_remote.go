@@ -166,17 +166,22 @@ func (r execInstallRemote) WriteFile(remotePath string, data []byte) error {
 	return err
 }
 
-// UploadExec carries the binary through /tmp and lets the user it belongs to
-// put it in place: `install -m 0755` creates a new file, so ownership is right
-// without a chown, and the destination directory is theirs too.
+// UploadExec stages the binary next to its destination and lets the user it
+// belongs to put it in place: `install -m 0755` creates a new file, so ownership
+// is right without a chown. The staging file lives in the user's own directory
+// (not /tmp, whose sticky bit would forbid that user to remove a file uploaded
+// by the server), and the streamed upload keeps its progress bar.
 func (r execInstallRemote) UploadExec(localPath, dest string) error {
-	tmp := path.Join("/tmp", fmt.Sprintf("remote-agent-install-%d-%d", os.Getpid(), time.Now().UnixNano()))
+	q := shellSingleQuote
+	dir := path.Dir(dest)
+	if _, err := r.script("mkdir -p "+q(dir), nil); err != nil {
+		return err
+	}
+	tmp := path.Join(dir, fmt.Sprintf(".%s.incoming-%d-%d", path.Base(dest), os.Getpid(), time.Now().UnixNano()))
 	if _, err := r.cli.UploadFile(localPath, tmp, client.UploadOptions{}, printUploadProgress); err != nil {
 		return err
 	}
-	q := shellSingleQuote
-	script := installUploadScript(tmp, dest)
-	if _, err := r.script(script, nil); err != nil {
+	if _, err := r.script(installUploadScript(tmp, dest), nil); err != nil {
 		// Do not leave the staged copy behind on failure.
 		_, _ = r.script("rm -f "+q(tmp), nil)
 		return err
@@ -190,8 +195,8 @@ func (r execInstallRemote) UploadExec(localPath, dest string) error {
 func installUploadScript(tmp, dest string) string {
 	q := shellSingleQuote
 	return fmt.Sprintf(
-		"set -e\nmkdir -p %s\ninstall -m 0755 %s %s\nrm -f %s",
-		q(path.Dir(dest)), q(tmp), q(dest), q(tmp),
+		"set -e\ninstall -m 0755 %s %s\nrm -f %s",
+		q(tmp), q(dest), q(tmp),
 	)
 }
 

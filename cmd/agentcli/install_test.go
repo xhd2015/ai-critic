@@ -322,14 +322,14 @@ func TestInstallActorCheckExistsNo(t *testing.T) {
 	}
 }
 
-// TestInstallUploadScript: one script makes the directory, puts the file there
-// as whoever runs it, and removes the staged copy.
+// TestInstallUploadScript: one script puts the file in place as whoever runs it
+// and removes the staged copy; the staging file sits beside the destination.
 func TestInstallUploadScript(t *testing.T) {
-	got := installUploadScript("/tmp/remote-agent-install-1", "/home/codelens-dev/.local/bin/marcus")
+	staged := "/home/codelens-dev/.local/bin/.marcus.incoming-1"
+	got := installUploadScript(staged, "/home/codelens-dev/.local/bin/marcus")
 	for _, want := range []string{
-		"mkdir -p '/home/codelens-dev/.local/bin'",
-		"install -m 0755 '/tmp/remote-agent-install-1' '/home/codelens-dev/.local/bin/marcus'",
-		"rm -f '/tmp/remote-agent-install-1'",
+		"install -m 0755 '" + staged + "' '/home/codelens-dev/.local/bin/marcus'",
+		"rm -f '" + staged + "'",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("script missing %q:\n%s", want, got)
