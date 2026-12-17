@@ -29,6 +29,7 @@ type fakePodServer struct {
 	installFail  map[string]bool
 	created      map[string]bool
 	profiles     map[string]map[string]string
+	toolchains   map[string]map[string]string
 }
 
 // handleUsers answers the account endpoint: it records what was asked and marks
@@ -141,6 +142,83 @@ func (f *fakePodServer) handleProfile(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 }
 
+// handleToolchains answers the toolchain endpoint from what this fake holds.
+func (f *fakePodServer) handleToolchains(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Apply  bool `json:"apply"`
+		DryRun bool `json:"dry_run"`
+		Users  []struct {
+			Name       string            `json:"name"`
+			Toolchains map[string]string `json:"toolchains"`
+			Packages   []string          `json:"packages"`
+		} `json:"users"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	w.Header().Set("Content-Type", "text/event-stream")
+	flusher, _ := w.(http.Flusher)
+	type tc struct {
+		Tool      string `json:"tool"`
+		Requested string `json:"requested,omitempty"`
+		Resolved  string `json:"resolved,omitempty"`
+		Dir       string `json:"dir"`
+		OK        bool   `json:"ok"`
+	}
+	type pkg struct {
+		Name string `json:"name"`
+		OK   bool   `json:"ok"`
+	}
+	type user struct {
+		Name       string `json:"name"`
+		Home       string `json:"home"`
+		Toolchains []tc   `json:"toolchains,omitempty"`
+		Packages   []pkg  `json:"packages,omitempty"`
+	}
+	var out []user
+	for _, u := range req.Users {
+		cu := user{Name: u.Name, Home: "/work/users/" + u.Name}
+		if !req.Apply {
+			// Observe: what the fake says the user has.
+			f.mu.Lock()
+			for tool, version := range f.toolchains[u.Name] {
+				cu.Toolchains = append(cu.Toolchains, tc{Tool: tool, Resolved: version, Dir: "/work/users/" + u.Name + "/toolchains/" + tool, OK: true})
+			}
+			f.mu.Unlock()
+			out = append(out, cu)
+			continue
+		}
+		for tool, want := range u.Toolchains {
+			resolved := want
+			if want == "1.19" {
+				resolved = "1.19.13"
+			}
+			if want == "24" {
+				resolved = "24.22.3"
+			}
+			ok := true
+			if !req.DryRun {
+				f.mu.Lock()
+				if f.toolchains == nil {
+					f.toolchains = map[string]map[string]string{}
+				}
+				if f.toolchains[u.Name] == nil {
+					f.toolchains[u.Name] = map[string]string{}
+				}
+				f.toolchains[u.Name][tool] = resolved
+				f.mu.Unlock()
+			}
+			cu.Toolchains = append(cu.Toolchains, tc{Tool: tool, Requested: want, Resolved: resolved, Dir: "/work/users/" + u.Name + "/toolchains/" + tool, OK: ok})
+		}
+		for _, name := range u.Packages {
+			cu.Packages = append(cu.Packages, pkg{Name: name, OK: true})
+		}
+		out = append(out, cu)
+	}
+	flusher.Flush()
+	done, _ := json.Marshal(map[string]any{"type": "done", "document": map[string]any{"users": out, "dry_run": req.DryRun}})
+	fmt.Fprintf(w, "data: %s\n\n", done)
+	flusher.Flush()
+}
+
 // addScope makes a created user visible in the next info all document, the way
 // the real server would report them. The caller holds f.mu.
 func (f *fakePodServer) addScope(name string) {
@@ -194,6 +272,8 @@ func newFakePodServer(t *testing.T) *fakePodServer {
 
 func (f *fakePodServer) handle(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
+	case "/api/remote-agent/pod/toolchains/stream":
+		f.handleToolchains(w, r)
 	case "/api/remote-agent/pod/users/stream":
 		f.handleUsers(w, r)
 	case "/api/remote-agent/pod/profile/stream":
@@ -380,8 +460,11 @@ func TestPodInitDraftsSpec(t *testing.T) {
 		t.Fatalf("spec users = %+v", spec.Users)
 	}
 	// The nested checkout is covered by its parent and left out of the draft.
-	if len(spec.Checkouts) != 1 || spec.Checkouts[0].Local != "/Users/me/proj/demo" {
-		t.Fatalf("spec checkouts = %+v", spec.Checkouts)
+	if got := podSpecCheckoutCount(spec); got != 1 {
+		t.Fatalf("spec checkouts = %+v", spec.Users)
+	}
+	if len(spec.Users[0].Checkouts) != 1 || spec.Users[0].Checkouts[0].Local != "/Users/me/proj/demo" {
+		t.Fatalf("user checkouts = %+v", spec.Users[0].Checkouts)
 	}
 
 	if _, _, err := runPodCLI(t, f.server.URL, "init"); err == nil || !strings.Contains(err.Error(), "already exists") {
@@ -408,7 +491,7 @@ func TestPodShowComparesSpecAndState(t *testing.T) {
 	spec, _ := loadPodSpec(specPath)
 	spec.Users = append(spec.Users, podSpecUser{Name: "missing-user", Groups: []string{"dev"}})
 	spec.Tools.Extra = []string{"docker"}
-	spec.Checkouts = append(spec.Checkouts, podSpecCheckout{Local: "/Users/me/other", User: "u"})
+	spec.Users[0].Checkouts = append(spec.Users[0].Checkouts, podSpecCheckout{Local: "/Users/me/other"})
 	if _, err := writePodJSON(specPath, spec); err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +504,7 @@ func TestPodShowComparesSpecAndState(t *testing.T) {
 		`user "missing-user" is missing`,
 		`common tool "jq" is not installed`,
 		`extra tool "docker" is not installed`,
-		`checkout "/Users/me/other" is not mirrored`,
+		`checkout "/Users/me/other" (user u) is not mirrored`,
 		"drift    4 finding(s)",
 	} {
 		if !strings.Contains(stdout, want) {
@@ -493,7 +576,7 @@ func TestPodApplyDryRun(t *testing.T) {
 	spec, _ := loadPodSpec(specPath)
 	spec.Users = append(spec.Users, podSpecUser{Name: "new-user", Groups: []string{"dev"}})
 	spec.Tools = &podSpecTools{Extra: []string{"docker"}}
-	spec.Checkouts = nil
+	spec.Users[0].Checkouts = nil
 	if _, err := writePodJSON(specPath, spec); err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +586,7 @@ func TestPodApplyDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"[1/6] server",
+		"[1/8] server",
 		"would create new-user",
 		"would install",
 		"skipped (dry run)",
@@ -539,7 +622,7 @@ func TestPodApplyCreatesUserAndInstallsExtra(t *testing.T) {
 	spec, _ := loadPodSpec(specPath)
 	spec.Users = append(spec.Users, podSpecUser{Name: "new-user", Groups: []string{"dev"}})
 	spec.Tools = &podSpecTools{Extra: []string{"docker"}}
-	spec.Checkouts = nil
+	spec.Users[0].Checkouts = nil
 	f.mu.Lock()
 	f.infoDoc["worktrees"] = map[string]any{"repos": []any{}}
 	f.mu.Unlock()
@@ -578,7 +661,9 @@ func TestPodApplyReportsFailure(t *testing.T) {
 	spec, _ := loadPodSpec(specPath)
 	spec.Users = nil
 	spec.Tools = &podSpecTools{Extra: []string{"docker", "jq"}}
-	spec.Checkouts = nil
+	for i := range spec.Users {
+		spec.Users[i].Checkouts = nil
+	}
 	if _, err := writePodJSON(specPath, spec); err != nil {
 		t.Fatal(err)
 	}
@@ -690,5 +775,100 @@ func TestPodInitFoldsTheProbedProfile(t *testing.T) {
 	}
 	if got := spec.Users[0].Env["GOROOT"]; got != "~/tc/go1.19" {
 		t.Fatalf("env GOROOT = %q, want the home folded to ~", got)
+	}
+}
+
+// TestPodEffectiveProfile: the toolchains a user block names derive GOROOT and
+// the toolchain bin directories; the block's own path/env follow (and override).
+func TestPodEffectiveProfile(t *testing.T) {
+	u := podSpecUser{
+		Name:       "modern-go",
+		Toolchains: map[string]string{"go": "1.25", "node": "24"},
+		Path:       []string{"~/.local/bin", "~/go/bin", "~/toolchains/go1.25/bin"},
+	}
+	env, path := podEffectiveProfile(u)
+	if env["GOROOT"] != "~/toolchains/go1.25" {
+		t.Fatalf("env = %v", env)
+	}
+	want := []string{"~/toolchains/go1.25/bin", "~/toolchains/node-24/bin", "~/.local/bin", "~/go/bin"}
+	if fmt.Sprint(path) != fmt.Sprint(want) {
+		t.Fatalf("path = %v, want %v", path, want)
+	}
+	// A spec env key of the same name wins over the derived value.
+	u.Env = map[string]string{"GOROOT": "~/custom/go"}
+	env, _ = podEffectiveProfile(u)
+	if env["GOROOT"] != "~/custom/go" {
+		t.Fatalf("env override = %v", env)
+	}
+	// No toolchains: only what the block names.
+	env, path = podEffectiveProfile(podSpecUser{Name: "codelens-dev", Path: []string{"~/.local/bin"}})
+	if len(env) != 0 || fmt.Sprint(path) != "[~/.local/bin]" {
+		t.Fatalf("env=%v path=%v", env, path)
+	}
+}
+
+// TestPodSpecValidate: toolchain names and versions, package names and the
+// required paths are all checked before anything runs.
+func TestPodSpecValidate(t *testing.T) {
+	ok := &podSpec{Version: 1, Users: []podSpecUser{
+		{Name: "u", Toolchains: map[string]string{"go": "1.19", "node": "24.22.3"},
+			Packages:  []string{"xgo", "bun"},
+			Installs:  []podSpecInstall{{Cmd: "marcus", Local: "~/spl-cli"}},
+			Checkouts: []podSpecCheckout{{Local: "~/proj"}}},
+	}}
+	if err := validatePodSpec(ok); err != nil {
+		t.Fatalf("valid spec refused: %v", err)
+	}
+	cases := []*podSpec{
+		{Users: []podSpecUser{{Name: "u"}, {Name: "u"}}},
+		{Users: []podSpecUser{{Toolchains: map[string]string{"go": "1.19"}}}},
+		{Users: []podSpecUser{{Name: "u", Toolchains: map[string]string{"java": "17"}}}},
+		{Users: []podSpecUser{{Name: "u", Toolchains: map[string]string{"go": "1.19.13.x"}}}},
+		{Users: []podSpecUser{{Name: "u", Packages: []string{"not-a-package"}}}},
+		{Users: []podSpecUser{{Name: "u", Installs: []podSpecInstall{{Cmd: "marcus"}}}}},
+	}
+	for i, bad := range cases {
+		if err := validatePodSpec(bad); err == nil {
+			t.Fatalf("case %d must be refused: %+v", i, bad)
+		}
+	}
+}
+
+// TestPodApplyToolchainsStep: apply asks the server for the toolchains and
+// packages of each user block, and reports the ones that are not there.
+func TestPodApplyToolchainsStep(t *testing.T) {
+	f := newFakePodServer(t)
+	podEnv(t, f)
+	if _, _, err := runPodCLI(t, f.server.URL, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := runPodCLI(t, f.server.URL, "init"); err != nil {
+		t.Fatal(err)
+	}
+	dir := podDirForTest(t, f.server.URL)
+	specPath := filepath.Join(dir, "pod-spec.json")
+	spec, _ := loadPodSpec(specPath)
+	spec.Users[0].Toolchains = map[string]string{"go": "1.19"}
+	spec.Users[0].Packages = []string{"xgo"}
+	for i := range spec.Users {
+		spec.Users[i].Checkouts = nil
+	}
+	spec.Tools = nil
+	if _, err := writePodJSON(specPath, spec); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, err := runPodCLI(t, f.server.URL, "apply", "--dry-run")
+	if err != nil {
+		t.Fatalf("dry run: %v\n%s", err, stdout)
+	}
+	if !strings.Contains(stdout, "[3/8] toolchains") {
+		t.Fatalf("the toolchain step is missing:\n%s", stdout)
+	}
+
+	// A real apply installs them: the server resolved the series to a release.
+	_, _, _ = runPodCLI(t, f.server.URL, "apply")
+	if got := f.toolchains["u"]; got["go"] != "1.19.13" {
+		t.Fatalf("toolchains = %v", f.toolchains)
 	}
 }

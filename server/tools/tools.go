@@ -77,6 +77,12 @@ type toolDef struct {
 	upgradeMacOS   []string
 	upgradeLinux   []string
 	upgradeWindows string
+	// userScope marks a tool that belongs to one user's home rather than to the
+	// server: `pod` installs it as that user (a go install with their toolchain,
+	// or a script that lands under their home).
+	userScope bool
+	// goInstall is the module@version a `userScope` tool is installed with.
+	goInstall string
 }
 
 // requiredTools defines all tools needed by the backend.
@@ -617,6 +623,7 @@ var requiredTools = []toolDef{
 	},
 	{
 		name:        "bun",
+		userScope:   true,
 		category:    CategoryLanguage,
 		description: "Fast JavaScript all-in-one toolkit",
 		purpose:     "Run JavaScript/TypeScript with fast package management",
@@ -629,6 +636,23 @@ var requiredTools = []toolDef{
 			"curl -fsSL https://bun.sh/install | bash",
 		},
 		installWindows: "powershell -c \"irm bun.sh/install.ps1|iex\"",
+	},
+	{
+		name:        "xgo",
+		userScope:   true,
+		category:    CategoryCoding,
+		description: "Go toolchain instrumentation tool (xgo)",
+		purpose:     "Instrument and test Go programs per toolchain version",
+		docURL:      "https://github.com/xhd2015/xgo",
+		versionCmd:  []string{"xgo", "version"},
+		goInstall:   "github.com/xhd2015/xgo/cmd/xgo@latest",
+		installMacOS: []string{
+			"go install github.com/xhd2015/xgo/cmd/xgo@latest",
+		},
+		installLinux: []string{
+			"go install github.com/xhd2015/xgo/cmd/xgo@latest",
+		},
+		installWindows: "go install github.com/xhd2015/xgo/cmd/xgo@latest",
 	},
 	{
 		name:        "chromium",
@@ -807,6 +831,41 @@ func IsCommonTool(name string) bool {
 		}
 	}
 	return false
+}
+
+// UserPackage describes a tool a single user can have: either a `go install`
+// module (with their own toolchain) or the catalog's script for this OS.
+type UserPackage struct {
+	Name      string
+	GoInstall string
+	Script    []string
+}
+
+// LookupUserPackage answers whether name is a per-user package and how to
+// install it. Names outside the catalog are refused: the caller never sends a
+// command, only a name.
+func LookupUserPackage(name string) (UserPackage, bool) {
+	for _, t := range requiredTools {
+		if t.name != name {
+			continue
+		}
+		if !t.userScope {
+			return UserPackage{}, false
+		}
+		return UserPackage{Name: t.name, GoInstall: t.goInstall, Script: getInstallStepsForOS(t)}, true
+	}
+	return UserPackage{}, false
+}
+
+// UserPackages lists the tools a user can have in their own home.
+func UserPackages() []string {
+	var out []string
+	for _, t := range requiredTools {
+		if t.userScope {
+			out = append(out, t.name)
+		}
+	}
+	return out
 }
 
 // getInstallStepsForOS returns the install steps for the current OS.

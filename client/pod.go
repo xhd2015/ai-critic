@@ -27,6 +27,24 @@ func (c *Client) PodProfile(req pod.ProfileRequest, handler func(ServerStreamEve
 	return doc.Users, nil
 }
 
+// PodToolchains observes — or installs — the toolchains and user-scoped packages
+// of some users. The request names tools and versions only; the server resolves
+// them and downloads as that user.
+func (c *Client) PodToolchains(req pod.ToolchainRequest, handler func(ServerStreamEvent)) ([]pod.ToolchainUser, int, error) {
+	result, err := c.StreamSSEWithDone("/api/remote-agent/pod/toolchains/stream", req, handler)
+	if err != nil {
+		return nil, 0, err
+	}
+	var doc struct {
+		Users  []pod.ToolchainUser `json:"users"`
+		Failed int                 `json:"failed"`
+	}
+	if err := decodeDoneDocument(result.Done, &doc); err != nil {
+		return nil, 0, err
+	}
+	return doc.Users, doc.Failed, nil
+}
+
 // PodUsers creates the accounts a spec names, as the server's own user can.
 func (c *Client) PodUsers(dryRun bool, users []pod.UserRequest, handler func(ServerStreamEvent)) ([]pod.UserResult, error) {
 	body := map[string]any{"dry_run": dryRun, "users": users}

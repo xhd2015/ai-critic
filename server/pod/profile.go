@@ -46,21 +46,24 @@ type ProfileUserReq struct {
 
 // ProfileUser is what the probe found, and what changed for this user.
 type ProfileUser struct {
-	Name         string            `json:"name"`
-	UserID       int               `json:"uid"`
-	Home         string            `json:"home"`
-	Shell        string            `json:"shell"`
-	ProbeShell   string            `json:"probe_shell,omitempty"`
-	ProbeOK      bool              `json:"probe_ok"`
-	ProbeMS      int64             `json:"probe_ms,omitempty"`
-	ProbeError   string            `json:"probe_error,omitempty"`
-	Env          map[string]string `json:"env,omitempty"`
-	Path         []string          `json:"path,omitempty"`
-	MissingEnv   []string          `json:"missing_env,omitempty"`
-	MissingPath  []string          `json:"missing_path,omitempty"`
-	Patched      []string          `json:"patched,omitempty"`
-	Effective    bool              `json:"effective"`
-	StillMissing []string          `json:"still_missing,omitempty"`
+	Name       string            `json:"name"`
+	UserID     int               `json:"uid"`
+	Home       string            `json:"home"`
+	Shell      string            `json:"shell"`
+	ProbeShell string            `json:"probe_shell,omitempty"`
+	ProbeOK    bool              `json:"probe_ok"`
+	ProbeMS    int64             `json:"probe_ms,omitempty"`
+	ProbeError string            `json:"probe_error,omitempty"`
+	Env        map[string]string `json:"env,omitempty"`
+	Path       []string          `json:"path,omitempty"`
+	// LocalBin is what ~/.local/bin holds: the place a command built by `install`
+	// lands, so the state can say whether a spec's install is present.
+	LocalBin     []string `json:"local_bin,omitempty"`
+	MissingEnv   []string `json:"missing_env,omitempty"`
+	MissingPath  []string `json:"missing_path,omitempty"`
+	Patched      []string `json:"patched,omitempty"`
+	Effective    bool     `json:"effective"`
+	StillMissing []string `json:"still_missing,omitempty"`
 }
 
 // ValidateProfileRequest checks the shape of a request before anything runs.
@@ -116,6 +119,7 @@ func RunProfile(req ProfileRequest, emit func(string)) ([]ProfileUser, error) {
 		}
 		pu.ProbeOK = true
 		pu.Env, pu.Path = splitEnv(envs)
+		pu.LocalBin = localBinEntries(u.Home)
 		emit(fmt.Sprintf("profile   %s: %s login shell, %d env key(s), %d PATH dir(s)",
 			u.Name, shell, len(pu.Env), len(pu.Path)))
 
@@ -256,6 +260,23 @@ func parseEnvNul(stdout string) []string {
 			out = append(out, record)
 		}
 	}
+	return out
+}
+
+// localBinEntries lists the executables in a user's ~/.local/bin.
+func localBinEntries(home string) []string {
+	entries, err := os.ReadDir(filepath.Join(home, ".local", "bin"))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		out = append(out, e.Name())
+	}
+	sort.Strings(out)
 	return out
 }
 

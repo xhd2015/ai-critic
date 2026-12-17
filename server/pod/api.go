@@ -14,6 +14,8 @@ import (
 func RegisterAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/remote-agent/pod/profile/stream", handleProfile)
 	mux.HandleFunc("/api/remote-agent/pod/users/stream", handleUsers)
+	// Per-user toolchains and per-user packages (go 1.19 / node 24 / xgo / bun).
+	RegisterToolchainAPI(mux)
 }
 
 // handleProfile probes each user's login environment, optionally writing the
