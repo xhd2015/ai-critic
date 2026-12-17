@@ -219,11 +219,12 @@ func runToolsCommonInstall(cli *client.Client, jsonOut, dryRun bool) error {
 	if dryRun {
 		fmt.Printf("would install %d of %d: %s\n", len(missing), len(common), strings.Join(toolNames(missing), ", "))
 		for _, t := range missing {
-			if t.AutoInstallCmd == "" {
-				fmt.Printf("  %-10s (not auto-installable) %s\n", t.Name, firstLineOf(t.InstallLinux))
+			steps := t.AutoInstallCmd
+			if steps == "" {
+				fmt.Printf("  %s  (not auto-installable)\n", t.Name)
 				continue
 			}
-			fmt.Printf("  %-10s %s\n", t.Name, firstLineOf(t.AutoInstallCmd))
+			printToolCommand(t.Name, steps)
 		}
 		return nil
 	}
@@ -251,7 +252,8 @@ func runToolsCommonInstall(cli *client.Client, jsonOut, dryRun bool) error {
 			fmt.Fprintf(os.Stderr, "warning: %s cannot be installed automatically on this server: %s\n", t.Name, firstLineOf(cur.InstallLinux))
 			continue
 		}
-		fmt.Printf("%s %-10s installing  %s\n", idx(i), t.Name, firstLineOf(cur.AutoInstallCmd))
+		fmt.Printf("%s %-10s installing\n", idx(i), t.Name)
+		printToolCommand(t.Name, cur.AutoInstallCmd)
 		if err := cli.InstallTool(t.Name, func(ev client.ServerStreamEvent) {
 			if ev.Type == "log" && ev.Message != "" {
 				fmt.Printf("      %s\n", ev.Message)
@@ -293,6 +295,19 @@ func runToolsCommonInstall(cli *client.Client, jsonOut, dryRun bool) error {
 		return fmt.Errorf("%d of %d common tools were not installed: %s", len(notDone), total, strings.Join(notDone, ", "))
 	}
 	return nil
+}
+
+// printToolCommand shows the steps of an install script, one `$` line each, so
+// a multi-line install (apt-get update, then the package) says what it will do.
+func printToolCommand(name, script string) {
+	lines := strings.Split(strings.TrimRight(script, "\n"), "\n")
+	for i, line := range lines {
+		label := name
+		if i > 0 {
+			label = ""
+		}
+		fmt.Printf("  %-10s $ %s\n", label, line)
+	}
 }
 
 // toolDetail is the version and path of an installed tool, one line.

@@ -174,7 +174,7 @@ func TestToolsCommonInstall(t *testing.T) {
 	if strings.Contains(strings.Join(f.calls, ","), "docker") || strings.Contains(strings.Join(f.calls, ","), "claude") {
 		t.Fatalf("installed a non-common tool: %v", f.calls)
 	}
-	if !strings.Contains(stdout, "installing  install node") {
+	if !strings.Contains(stdout, "installing\n  node       $ install node") {
 		t.Fatalf("missing the install line:\n%s", stdout)
 	}
 	if !strings.Contains(stdout, "satisfied   (installed with another tool)") {
@@ -246,7 +246,7 @@ func TestToolsCommonInstallDryRun(t *testing.T) {
 	if len(f.calls) != 0 {
 		t.Fatalf("dry run installed %v", f.calls)
 	}
-	for _, want := range []string{"would install 5 of 6: go, node, npm, kool, chromium", "  kool       install kool"} {
+	for _, want := range []string{"would install 5 of 6: go, node, npm, kool, chromium", "  kool       $ install kool"} {
 		if !strings.Contains(stdout, want) {
 			t.Fatalf("plan missing %q:\n%s", want, stdout)
 		}
