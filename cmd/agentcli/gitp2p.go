@@ -1785,9 +1785,17 @@ func printSyncStep(raw map[string]any) {
 		if len(files) > 0 {
 			fmt.Printf("discard  %d server-only file(s): %s\n", len(files), summarise(files, 5))
 		}
+	case "backup-branch":
+		// Commits only: the branch is the whole backup, nothing was copied.
+		fmt.Printf("backup   branch %s -> %s  (%d commit(s), %d ms)\n",
+			mapString(raw, "branch"), shortSHA(mapString(raw, "head")),
+			mapInt(raw, "commits"), mapInt(raw, "ms"))
+		for _, line := range mapStrings(raw, "recovery") {
+			fmt.Printf("         %s\n", line)
+		}
 	case "backup":
-		fmt.Printf("backup   %s  (%d path(s), branch %s)\n",
-			mapString(raw, "path"), mapInt(raw, "paths"), mapString(raw, "branch"))
+		fmt.Printf("backup   %s  (%d path(s), branch %s, %d ms)\n",
+			mapString(raw, "path"), mapInt(raw, "paths"), mapString(raw, "branch"), mapInt(raw, "ms"))
 		for _, line := range mapStrings(raw, "recovery") {
 			fmt.Printf("         %s\n", line)
 		}
