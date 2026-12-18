@@ -1547,7 +1547,9 @@ type uploadProgressReader struct {
 func (p *uploadProgressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	p.done += int64(n)
-	if p.done == 0 || p.total <= 0 {
+	// A zero-byte read is the end of the stream, not another progress tick: the
+	// completion line is printed once, when the last byte goes out.
+	if n == 0 || p.done == 0 || p.total <= 0 {
 		return n, err
 	}
 	now := time.Now()
