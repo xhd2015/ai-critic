@@ -320,7 +320,9 @@ export function ServicesSection({ availableProviders }: ServicesSectionProps) {
                                 ? () => openServicePage('http-proxy')
                                 : service.id === 'sys-ws-proxy'
                                     ? () => openServicePage('ws-proxy')
-                                    : undefined}
+                                    : service.id === 'sys-tunnel'
+                                        ? () => openServicePage('tunnel')
+                                        : undefined}
                             onStart={() => handleAction(() => startService(service.id))}
                             onStop={() => handleAction(() => stopService(service.id))}
                             onRestart={() => handleAction(() => restartService(service.id))}

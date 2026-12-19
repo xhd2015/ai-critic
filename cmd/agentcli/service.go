@@ -52,6 +52,11 @@ Subcommands:
   logs [--lines N] <service-name-or-id>
       Stream one service's log file.
 
+  --sys tunnel <sign|status|revoke|register> [...]
+      Operate the Tunnel Service: sign a register URL, inspect peers, revoke
+      tokens, or register this machine as a peer with a signed URL.
+      Run 'service --sys tunnel --help' for details.
+
 Note: some system services are status-only and expose no start/stop.
 `
 
@@ -200,6 +205,8 @@ func runService(resolve func() (*client.Client, error), args []string) error {
 		return runServiceLogs(resolve, args[1:])
 	case "host":
 		return runServiceHost(resolve, args[1:])
+	case "--sys":
+		return runServiceSys(resolve, args[1:])
 	case "-h", "--help":
 		fmt.Print(serviceHelp)
 		return nil

@@ -101,6 +101,7 @@ import (
 	"github.com/xhd2015/ai-critic/server/tmpcred"
 	servertoolinfo "github.com/xhd2015/ai-critic/server/toolinfo"
 	"github.com/xhd2015/ai-critic/server/tools"
+	"github.com/xhd2015/ai-critic/server/tunnel"
 	"github.com/xhd2015/ai-critic/server/usage"
 	"github.com/xhd2015/ai-critic/server/wrkprojects"
 	"github.com/xhd2015/kool/pkgs/web"
@@ -233,6 +234,9 @@ func Serve(port int, dev bool) error {
 		"/api/codex/usage",
 		"/api/usage/items",
 		"/api/debug/log",
+		// Tunnel Service register: gated by the client fingerprint header and
+		// the signed token in the URL instead of a session cookie.
+		"/api/tunnel/register",
 	})
 
 	// Wrap with quick-test mode handler if enabled
@@ -758,6 +762,11 @@ func RegisterAPI(mux *http.ServeMux) error {
 
 	// Services API
 	services.RegisterAPI(mux)
+
+	// Tunnel Service API: signed-URL WebSocket peers + `--tunnel` exec. The
+	// register endpoint is exempted from session auth in the middleware skip
+	// list above and enforces its fingerprint + token gates itself.
+	tunnel.RegisterAPI(mux)
 
 	// System services: the server's own in-process subsystems, listed next to
 	// user services in the GUI and the CLI.

@@ -64,6 +64,7 @@ var (
 	QemuDir                        = DataDir + "/qemu"
 	TmpCredDir                     = DataDir + "/tmp-cred"
 	TmpCredJournal                 = DataDir + "/tmp-cred/journal.json"
+	TunnelFile                     = DataDir + "/tunnel.json"
 )
 
 // Process management directory and paths

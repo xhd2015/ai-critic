@@ -1,0 +1,743 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Tunnel Service — Service tab mockup</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --panel: #0f172a;
+    --line: #334155;
+    --line-soft: #1e293b;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --dim: #64748b;
+    --blue: #60a5fa;
+    --green: #4ade80;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --violet: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 18px 12px 56px;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap { max-width: 1520px; margin: 0 auto; }
+  h1 { margin: 0 0 6px; font-size: 20px; letter-spacing: -0.01em; }
+  .lead { margin: 0 0 6px; max-width: 980px; color: #cbd5e1; font-size: 13px; }
+  .lead b { color: var(--text); }
+  .lead code, .legend code, .hint code, .change code {
+    font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #cbd5e1;
+    background: #172033;
+    border: 1px solid #263146;
+    border-radius: 4px;
+    padding: 0 4px;
+  }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 8px 10px;
+    margin: 12px 0 22px; font-size: 12px; color: var(--muted);
+  }
+  .legend span {
+    border: 1px solid #263146; border-radius: 8px; padding: 5px 9px;
+    background: rgba(30, 41, 59, 0.45);
+  }
+  .legend b { color: #cbd5e1; font-weight: 600; }
+
+  .pair { margin: 0 0 30px; }
+  .pair-head h2 { margin: 0 0 4px; font-size: 15px; color: #e2e8f0; }
+  .change { margin: 0 0 10px; font-size: 12.5px; color: #fcd34d; }
+  .change b { color: #fde68a; }
+  .frames {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  @media (min-width: 860px) {
+    .frames { grid-template-columns: repeat(2, minmax(0, 390px)); justify-content: center; }
+  }
+  .frame {
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    overflow: hidden;
+    background: var(--panel);
+  }
+  .frame-label {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    padding: 8px 12px; font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase;
+    color: var(--muted); background: #172033; border-bottom: 1px solid var(--line);
+  }
+  .frame-label b { color: var(--text); font-weight: 600; }
+  .frame-label .after { color: var(--green); }
+  .frame-label .before { color: var(--muted); }
+
+  /* ---------- product shell (copied from MobileCodingConnector) ---------- */
+  .mcc {
+    background: #0f172a;
+    color: #f1f5f9;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    text-align: left;
+    min-width: 0;
+  }
+  .mcc-topbar {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 16px;
+    background: #1e293b; border-bottom: 1px solid #334155;
+  }
+  .mcc-menu-btn, .mcc-profile-btn {
+    background: none; border: none; color: #94a3b8; padding: 6px;
+    border-radius: 8px; line-height: 1; font-size: 16px;
+  }
+  .mcc-project-section { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+  .mcc-title { flex: 1; font-weight: 600; font-size: 16px; color: #f1f5f9; }
+  .mcc-profile-btn { margin-left: auto; flex-shrink: 0; }
+  .mcc-content { min-width: 0; }
+  .mcc-section-header { display: flex; align-items: center; gap: 4px; padding: 20px 16px 12px; }
+  .mcc-section-header h2 { font-size: 20px; font-weight: 600; margin: 0; line-height: 28px; color: #f1f5f9; }
+  .mcc-service-section { padding-top: 8px; }
+  .mcc-service-group { margin-bottom: 20px; }
+  .mcc-service-group-title { margin: 0; padding: 0 16px 4px; font-size: 15px; font-weight: 600; color: #e2e8f0; }
+  .mcc-service-subtitle { padding: 0 16px 12px; color: #94a3b8; font-size: 13px; line-height: 1.5; }
+  .mcc-service-list { padding: 0 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; max-width: 100%; }
+  .mcc-port-card {
+    background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 16px; min-width: 0;
+  }
+  .mcc-service-card { min-width: 0; max-width: 100%; }
+  .mcc-service-card--system { background: linear-gradient(180deg, rgba(30, 41, 59, 0.82), rgba(15, 23, 42, 0.94)); }
+  .mcc-service-card--running { border-color: rgba(34, 197, 94, 0.25); }
+  .mcc-service-card-top { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+  .mcc-service-card-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+  .mcc-port-label { font-size: 16px; font-weight: 600; color: #f1f5f9; min-width: 0; overflow-wrap: anywhere; }
+  .mcc-service-openable { cursor: pointer; }
+  .mcc-service-card-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .mcc-service-kind-badge,
+  .mcc-service-status-badge {
+    padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    letter-spacing: 0.04em; text-transform: uppercase; white-space: nowrap;
+  }
+  .mcc-service-kind-badge { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; }
+  .mcc-service-status-badge--running { background: rgba(34, 197, 94, 0.14); color: #4ade80; }
+  .mcc-service-status-badge--stopped { background: rgba(100, 116, 139, 0.16); color: #cbd5e1; }
+  .mcc-service-description { color: #94a3b8; font-size: 13px; line-height: 1.5; }
+  .mcc-service-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 12px; color: #94a3b8; font-size: 12px; }
+  .mcc-service-hosts { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .mcc-service-host {
+    display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto; gap: 8px;
+    align-items: center; font-size: 12px; color: #cbd5e1;
+  }
+  .mcc-service-host-dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; }
+  .mcc-service-host--live .mcc-service-host-dot { background: #4ade80; }
+  .mcc-service-host-dials, .mcc-service-host-state { color: #94a3b8; white-space: nowrap; }
+  .mcc-port-actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+  .mcc-port-action-btn {
+    padding: 8px 16px; background: #334155; border: none; border-radius: 6px;
+    color: #94a3b8; font-size: 13px; cursor: pointer; transition: all 0.2s;
+  }
+  .mcc-port-action-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .mcc-btn {
+    background: var(--mcc-bg-panel, #171a23); border: 1px solid var(--mcc-border, #2a2f3d);
+    color: inherit; border-radius: 7px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+  }
+  .mcc-btn-primary { border-color: #60a5fa; color: #60a5fa; }
+  .mcc-btn-danger { border-color: rgba(248, 113, 113, 0.5); color: #f87171; }
+  .mcc-bottomnav {
+    display: flex; background: #1e293b; border-top: 1px solid #334155; padding: 8px 0;
+  }
+  .mcc-nav-btn {
+    flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px;
+    padding: 8px 4px; background: none; border: none; color: #64748b;
+    font-size: 11px; min-width: 0;
+  }
+  .mcc-nav-btn.active { color: #60a5fa; }
+  .mcc-nav-btn .ico { font-size: 16px; line-height: 1; }
+
+  /* ---------- detail page shell (copied from HTTPProxyPage / WSProxyPage) ---------- */
+  .mcc-ws-page { max-width: 980px; margin: 0 auto; padding: 16px; min-width: 0; }
+  .mcc-crumb { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #8b93a7; margin-bottom: 12px; }
+  .mcc-crumb-link { color: #60a5fa; }
+  .mcc-crumb-sep { margin: 0 6px; color: #4b5262; }
+  .mcc-headerbar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  .mcc-headerbar h2 { margin: 0; font-size: 16px; }
+  .mcc-pill { font-size: 11px; padding: 2px 10px; border-radius: 20px; font-weight: 600; white-space: nowrap; }
+  .mcc-pill.run { background: rgba(52, 211, 153, 0.12); color: #34d399; }
+  .mcc-pill.stop { background: rgba(139, 147, 167, 0.15); color: #8b93a7; }
+  .mcc-grid2 { display: grid; grid-template-columns: 1fr; gap: 12px; margin-bottom: 12px; }
+  @media (min-width: 720px) { .mcc-grid2 { grid-template-columns: 1fr 1fr; } }
+  .mcc-card {
+    background: #171a23; border: 1px solid #2a2f3d; border-radius: 10px; padding: 12px; min-width: 0;
+  }
+  .mcc-sect { font-size: 11.5px; color: #8b93a7; text-transform: uppercase; letter-spacing: 0.07em; margin: 0 0 8px; }
+  .mcc-kv {
+    display: flex; justify-content: space-between; gap: 10px; padding: 5px 0;
+    border-bottom: 1px solid #2a2f3d; font-size: 12.5px; min-width: 0;
+  }
+  .mcc-kv:last-child { border-bottom: none; }
+  .mcc-kv > span:first-child { color: #8b93a7; white-space: nowrap; }
+  .mcc-kv > span:last-child { min-width: 0; overflow-wrap: anywhere; text-align: right; }
+  .mcc-mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11.5px; }
+  .mcc-svc-detail-actions { display: flex; gap: 8px; margin: 10px 0 0; flex-wrap: wrap; }
+  .mcc-svc-detail-hint { margin-top: 8px; font-size: 11.5px; color: #8b93a7; }
+  .mcc-empty { color: #8b93a7; font-size: 12.5px; padding: 6px 0; }
+  .mcc-url {
+    display: block; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px;
+    background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(148, 163, 184, 0.14);
+    font: 11.5px ui-monospace, "SF Mono", Menlo, monospace; color: #cbd5e1;
+    overflow-wrap: anywhere; word-break: break-all;
+  }
+  .mcc-conn-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .mcc-conn-table th {
+    text-align: left; color: #8b93a7; font-size: 11px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.04em; padding: 4px 8px 6px 0;
+  }
+  .mcc-conn-table td { padding: 6px 8px 6px 0; border-top: 1px solid #2a2f3d; vertical-align: top; }
+  .mcc-conn-table td:last-child, .mcc-conn-table th:last-child { padding-right: 0; text-align: right; }
+  .connect-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+  .connect-steps li { display: grid; gap: 2px; }
+  .connect-steps .who { font-size: 11px; color: #8b93a7; text-transform: uppercase; letter-spacing: 0.04em; }
+  .connect-steps code {
+    font: 11px/1.5 ui-monospace, "SF Mono", Menlo, monospace; color: #cbd5e1;
+    background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 6px; padding: 5px 8px; overflow-wrap: anywhere; word-break: break-all;
+  }
+
+  /* ---------- diff marker: dashed outline around exactly what changed ---------- */
+  .changed {
+    position: relative;
+    outline: 2px dashed var(--amber);
+    outline-offset: 4px;
+    border-radius: 12px;
+  }
+  .changed > .chg-tag {
+    position: absolute; top: -12px; right: 8px; z-index: 2;
+    font-size: 10px; font-weight: 700; letter-spacing: 0.04em;
+    color: #0f172a; background: var(--amber); border-radius: 999px; padding: 1px 8px;
+  }
+  .wide-frame { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--panel); max-width: 1024px; margin: 0 auto; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>Tunnel Service · Service tab</h1>
+<p class="lead">
+  macmini 用 <b>local-agent service --sys tunnel sign</b> 生成 token（写入数据文件）并得到带 token 的 URL；
+  work.dev 用 <b>remote-agent service --sys tunnel register --name work.dev &lt;url&gt;</b> 从外向内建立 WebSocket 隧道；
+  之后在 macmini 上 <b>remote-agent --tunnel work.dev exec …</b> 经隧道执行。
+</p>
+<p class="lead">
+  入口有两道门：① 每次请求带 <b>X-Ai-Critic-Client-Fingerprint</b> —— 明文为 UTC 日期 <code>YYYYMMDD</code> + <code>_</code> + 随机 sha256，客户端用统一混淆算法处理后发送，服务端解混淆、校验格式与当天 UTC 日期，不匹配返回 <b>403 Forbidden</b>；
+  ② URL 里的 <b>token</b> 必须是本机 Tunnel Service 数据文件里有效的签名 token。
+</p>
+<div class="legend">
+  <span><b>Gate 1</b> <code>X-Ai-Critic-Client-Fingerprint</code> · 格式/日期不合 → 403</span>
+  <span><b>Gate 2</b> <code>…/api/tunnel/register?token=…</code> · 来自 <code>tunnel sign</code></span>
+  <span><b>UI</b> Service tab → System Services → <b>Tunnel Service</b>（system 徽标 + Detail）</span>
+  <span><b>CLI</b> <code>local-agent service --sys tunnel status</code> · <code>--tunnel</code> 与 <code>--alias</code> / <code>--server</code> 互斥</span>
+</div>
+
+<!-- ===================== PAIR 1 ===================== -->
+<section class="pair" id="pair-list">
+  <div class="pair-head">
+    <h2>1 · Service tab · System Services 列表</h2>
+    <p class="change"><b>变化:</b> System Services 列表末尾新增 <b>Tunnel Service</b> 系统任务卡片（system 徽标、Detail 入口、peers 摘要）；卡片动作与既有 system 卡片一致：Start / Restart / Stop / Logs。</p>
+  </div>
+  <div class="frames">
+
+    <!-- BEFORE -->
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="before">Before</b><span>Service tab · phone</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <section class="mcc-service-section">
+            <div class="mcc-section-header"><h2>Services</h2></div>
+            <div class="mcc-service-group">
+              <h3 class="mcc-service-group-title">System Services</h3>
+              <div class="mcc-service-subtitle">Services the server owns and runs in-process; not editable commands.</div>
+              <div class="mcc-service-list">
+                <div class="mcc-port-card mcc-service-card mcc-service-card--system mcc-service-card--running">
+                  <div class="mcc-service-card-top">
+                    <div class="mcc-service-card-title-row">
+                      <span class="mcc-port-label">Host Monitor</span>
+                      <div class="mcc-service-card-badges">
+                        <span class="mcc-service-kind-badge">system</span>
+                        <span class="mcc-service-status-badge mcc-service-status-badge--running">Running</span>
+                      </div>
+                    </div>
+                    <div class="mcc-service-description">Samples CPU and disk I/O so a later reboot can show which process caused the load</div>
+                  </div>
+                  <div class="mcc-service-meta"><span>Running</span><span>Auto-start: on</span></div>
+                  <div class="mcc-port-actions">
+                    <button class="mcc-port-action-btn" type="button" disabled>Start</button>
+                    <button class="mcc-port-action-btn" type="button">Restart</button>
+                    <button class="mcc-port-action-btn" type="button">Stop</button>
+                    <button class="mcc-port-action-btn" type="button">Logs</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+      </div>
+    </figure>
+
+    <!-- AFTER -->
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="after">After</b><span>Service tab · phone</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <section class="mcc-service-section">
+            <div class="mcc-section-header"><h2>Services</h2></div>
+            <div class="mcc-service-group">
+              <h3 class="mcc-service-group-title">System Services</h3>
+              <div class="mcc-service-subtitle">Services the server owns and runs in-process; not editable commands.</div>
+              <div class="mcc-service-list">
+                <div class="mcc-port-card mcc-service-card mcc-service-card--system mcc-service-card--running">
+                  <div class="mcc-service-card-top">
+                    <div class="mcc-service-card-title-row">
+                      <span class="mcc-port-label">Host Monitor</span>
+                      <div class="mcc-service-card-badges">
+                        <span class="mcc-service-kind-badge">system</span>
+                        <span class="mcc-service-status-badge mcc-service-status-badge--running">Running</span>
+                      </div>
+                    </div>
+                    <div class="mcc-service-description">Samples CPU and disk I/O so a later reboot can show which process caused the load</div>
+                  </div>
+                  <div class="mcc-service-meta"><span>Running</span><span>Auto-start: on</span></div>
+                  <div class="mcc-port-actions">
+                    <button class="mcc-port-action-btn" type="button" disabled>Start</button>
+                    <button class="mcc-port-action-btn" type="button">Restart</button>
+                    <button class="mcc-port-action-btn" type="button">Stop</button>
+                    <button class="mcc-port-action-btn" type="button">Logs</button>
+                  </div>
+                </div>
+
+                <div class="changed">
+                  <span class="chg-tag">变化</span>
+                  <div class="mcc-port-card mcc-service-card mcc-service-card--system mcc-service-card--running">
+                    <div class="mcc-service-card-top">
+                      <div class="mcc-service-card-title-row">
+                        <span class="mcc-port-label mcc-service-openable">Tunnel Service</span>
+                        <div class="mcc-service-card-badges">
+                          <span class="mcc-service-kind-badge">system</span>
+                          <span class="mcc-service-status-badge mcc-service-status-badge--running">Running</span>
+                          <button class="mcc-btn" type="button">Detail</button>
+                        </div>
+                      </div>
+                      <div class="mcc-service-description">Signed-URL WebSocket tunnel for outbound clients; peers register here, this server sends exec.</div>
+                    </div>
+                    <div class="mcc-service-meta"><span>1 peer connected</span><span>Auto-start: on</span></div>
+                    <ul class="mcc-service-hosts">
+                      <li class="mcc-service-host mcc-service-host--live">
+                        <span class="mcc-service-host-dot" aria-hidden="true"></span>
+                        <span>work.dev</span>
+                        <span class="mcc-service-host-dials">since 15:50 UTC</span>
+                        <span class="mcc-service-host-state">connected</span>
+                      </li>
+                    </ul>
+                    <div class="mcc-port-actions">
+                      <button class="mcc-port-action-btn" type="button" disabled>Start</button>
+                      <button class="mcc-port-action-btn" type="button">Restart</button>
+                      <button class="mcc-port-action-btn" type="button">Stop</button>
+                      <button class="mcc-port-action-btn" type="button">Logs</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+      </div>
+    </figure>
+
+  </div>
+</section>
+
+<!-- ===================== PAIR 2 ===================== -->
+<section class="pair" id="pair-sign">
+  <div class="pair-head">
+    <h2>2 · Tunnel Service Detail · Signed URL</h2>
+    <p class="change"><b>变化:</b> 详情页的 Signed URL 卡片：未生成（Sign 按钮）→ 已生成（URL、Expires、Copy / Rotate / Revoke，token 默认掩码）。</p>
+  </div>
+  <div class="frames">
+
+    <!-- BEFORE -->
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="before">Before</b><span>Detail · no signed URL</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <div class="mcc-ws-page">
+            <div class="mcc-crumb"><span class="mcc-crumb-link">Services</span><span class="mcc-crumb-sep">/</span><span>Tunnel Service</span></div>
+            <div class="mcc-headerbar"><h2>Tunnel Service</h2><span class="mcc-pill run">running</span></div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect">Status</div>
+                <div class="mcc-kv"><span class="k">Endpoint</span><span class="mcc-mono">/api/tunnel/register</span></div>
+                <div class="mcc-kv"><span class="k">Gates</span><span>fingerprint · token</span></div>
+                
+              </div>
+
+              <div class="changed">
+                <span class="chg-tag">变化</span>
+                <div class="mcc-card">
+                  <div class="mcc-sect">Signed URL</div>
+                  <div class="mcc-empty">No signed URL yet.</div>
+                  <div class="mcc-svc-detail-hint">Run <code>local-agent service --sys tunnel sign</code> on this server, or sign from here.</div>
+                  <div class="mcc-svc-detail-actions">
+                    <button class="mcc-btn mcc-btn-primary" type="button">Sign</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect">Peers</div>
+                <div class="mcc-empty">No peers connected.</div>
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect">Connect a client</div>
+                <ul class="connect-steps">
+                  <li><span class="who">macmini · this server</span><code>local-agent service --sys tunnel sign</code></li>
+                  <li><span class="who">work.dev</span><code>remote-agent service --sys tunnel register --name work.dev &lt;url&gt;</code></li>
+                  <li><span class="who">work.dev · reconnect</span><code>X-Ai-Critic-Client-Fingerprint: YYYYMMDD_&lt;sha256&gt; (obfuscated)</code></li>
+                  <li><span class="who">macmini · run through tunnel</span><code>remote-agent --tunnel work.dev exec hostname</code></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+      </div>
+    </figure>
+
+    <!-- AFTER -->
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="after">After</b><span>Detail · signed</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <div class="mcc-ws-page">
+            <div class="mcc-crumb"><span class="mcc-crumb-link">Services</span><span class="mcc-crumb-sep">/</span><span>Tunnel Service</span></div>
+            <div class="mcc-headerbar"><h2>Tunnel Service</h2><span class="mcc-pill run">running</span></div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect">Status</div>
+                <div class="mcc-kv"><span class="k">Endpoint</span><span class="mcc-mono">/api/tunnel/register</span></div>
+                <div class="mcc-kv"><span class="k">Gates</span><span>fingerprint · token</span></div>
+                
+              </div>
+
+              <div class="changed">
+                <span class="chg-tag">变化</span>
+                <div class="mcc-card">
+                  <div class="mcc-sect">Signed URL</div>
+                  <span class="mcc-url">https://macmini-uek21.xhd2015.xyz/api/tunnel/register?token=6f1c…</span>
+                  <div class="mcc-kv"><span class="k">Token</span><span class="mcc-mono">••••••••••••</span></div>
+                  <div class="mcc-kv"><span class="k">Expires</span><span>never</span></div>
+                  <div class="mcc-kv"><span class="k">Fingerprint</span><span>UTC date + sha256, obfuscated</span></div>
+                  <div class="mcc-svc-detail-actions">
+                    <button class="mcc-btn" type="button">Copy</button>
+                    <button class="mcc-btn" type="button">Rotate</button>
+                    <button class="mcc-btn mcc-btn-danger" type="button">Revoke</button>
+                  </div>
+                  <div class="mcc-svc-detail-hint">A stale or malformed header returns 403 Forbidden.</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect">Peers</div>
+                <div class="mcc-empty">No peers connected.</div>
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect">Connect a client</div>
+                <ul class="connect-steps">
+                  <li><span class="who">macmini · this server</span><code>local-agent service --sys tunnel sign</code></li>
+                  <li><span class="who">work.dev</span><code>remote-agent service --sys tunnel register --name work.dev &lt;url&gt;</code></li>
+                  <li><span class="who">work.dev · reconnect</span><code>X-Ai-Critic-Client-Fingerprint: YYYYMMDD_&lt;sha256&gt; (obfuscated)</code></li>
+                  <li><span class="who">macmini · run through tunnel</span><code>remote-agent --tunnel work.dev exec hostname</code></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+      </div>
+    </figure>
+
+  </div>
+</section>
+
+<!-- ===================== PAIR 3 ===================== -->
+<section class="pair" id="pair-peers">
+  <div class="pair-head">
+    <h2>3 · Tunnel Service Detail · Peers</h2>
+    <p class="change"><b>变化:</b> 详情页的 Peers 卡片：No peers connected. → work.dev 注册成功并显示 State / Remote / Since。</p>
+  </div>
+  <div class="frames">
+
+    <!-- BEFORE -->
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="before">Before</b><span>Detail · signed, no peer yet</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <div class="mcc-ws-page">
+            <div class="mcc-crumb"><span class="mcc-crumb-link">Services</span><span class="mcc-crumb-sep">/</span><span>Tunnel Service</span></div>
+            <div class="mcc-headerbar"><h2>Tunnel Service</h2><span class="mcc-pill run">running</span></div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect">Status</div>
+                <div class="mcc-kv"><span class="k">Endpoint</span><span class="mcc-mono">/api/tunnel/register</span></div>
+                <div class="mcc-kv"><span class="k">Gates</span><span>fingerprint · token</span></div>
+                
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect">Signed URL</div>
+                <span class="mcc-url">https://macmini-uek21.xhd2015.xyz/api/tunnel/register?token=6f1c…</span>
+                <div class="mcc-kv"><span class="k">Expires</span><span>never</span></div>
+                <div class="mcc-svc-detail-actions">
+                  <button class="mcc-btn" type="button">Copy</button>
+                  <button class="mcc-btn" type="button">Rotate</button>
+                  <button class="mcc-btn mcc-btn-danger" type="button">Revoke</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="mcc-grid2">
+              <div class="changed">
+                <span class="chg-tag">变化</span>
+                <div class="mcc-card">
+                  <div class="mcc-sect">Peers</div>
+                  <div class="mcc-empty">No peers connected.</div>
+                </div>
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect">Connect a client</div>
+                <ul class="connect-steps">
+                  <li><span class="who">macmini · this server</span><code>local-agent service --sys tunnel sign</code></li>
+                  <li><span class="who">work.dev</span><code>remote-agent service --sys tunnel register --name work.dev &lt;url&gt;</code></li>
+                  <li><span class="who">work.dev · reconnect</span><code>X-Ai-Critic-Client-Fingerprint: YYYYMMDD_&lt;sha256&gt; (obfuscated)</code></li>
+                  <li><span class="who">macmini · run through tunnel</span><code>remote-agent --tunnel work.dev exec hostname</code></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+      </div>
+    </figure>
+
+    <!-- AFTER -->
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="after">After</b><span>Detail · work.dev connected</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <div class="mcc-ws-page">
+            <div class="mcc-crumb"><span class="mcc-crumb-link">Services</span><span class="mcc-crumb-sep">/</span><span>Tunnel Service</span></div>
+            <div class="mcc-headerbar"><h2>Tunnel Service</h2><span class="mcc-pill run">running</span></div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect">Status</div>
+                <div class="mcc-kv"><span class="k">Endpoint</span><span class="mcc-mono">/api/tunnel/register</span></div>
+                <div class="mcc-kv"><span class="k">Gates</span><span>fingerprint · token</span></div>
+                
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect">Signed URL</div>
+                <span class="mcc-url">https://macmini-uek21.xhd2015.xyz/api/tunnel/register?token=6f1c…</span>
+                <div class="mcc-kv"><span class="k">Expires</span><span>never</span></div>
+                <div class="mcc-svc-detail-actions">
+                  <button class="mcc-btn" type="button">Copy</button>
+                  <button class="mcc-btn" type="button">Rotate</button>
+                  <button class="mcc-btn mcc-btn-danger" type="button">Revoke</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="mcc-grid2">
+              <div class="changed">
+                <span class="chg-tag">变化</span>
+                <div class="mcc-card">
+                  <div class="mcc-sect">Peers</div>
+                  <table class="mcc-conn-table">
+                    <thead>
+                      <tr><th>Peer</th><th>State</th><th>Remote</th><th>Since</th></tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>work.dev</td>
+                        <td>connected</td>
+                        <td class="mcc-mono">via edge · 15:50 UTC</td>
+                        <td class="mcc-mono">0:02:31</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect">Connect a client</div>
+                <ul class="connect-steps">
+                  <li><span class="who">macmini · this server</span><code>local-agent service --sys tunnel sign</code></li>
+                  <li><span class="who">work.dev</span><code>remote-agent service --sys tunnel register --name work.dev &lt;url&gt;</code></li>
+                  <li><span class="who">work.dev · reconnect</span><code>X-Ai-Critic-Client-Fingerprint: YYYYMMDD_&lt;sha256&gt; (obfuscated)</code></li>
+                  <li><span class="who">macmini · run through tunnel</span><code>remote-agent --tunnel work.dev exec hostname</code></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+      </div>
+    </figure>
+
+  </div>
+</section>
+
+<!-- ===================== WIDE ADAPTATION ===================== -->
+<section class="pair" id="adaptation">
+  <div class="pair-head">
+    <h2>4 · Desktop adaptation（同一份 markup，宽度 ≥ 720px 时两列）</h2>
+    <p class="change"><b>变化:</b> 无——布局自适应：手机上卡片纵向堆叠，宽屏时 .mcc-grid2 变成两列，字段顺序不变。</p>
+  </div>
+  <div class="wide-frame">
+    <div class="mcc">
+      <div class="mcc-topbar">
+        <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+        <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+        <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+      </div>
+      <div class="mcc-content">
+        <div class="mcc-ws-page">
+          <div class="mcc-crumb"><span class="mcc-crumb-link">Services</span><span class="mcc-crumb-sep">/</span><span>Tunnel Service</span></div>
+          <div class="mcc-headerbar"><h2>Tunnel Service</h2><span class="mcc-pill run">running</span></div>
+          <div class="mcc-grid2">
+            <div class="mcc-card">
+              <div class="mcc-sect">Status</div>
+              <div class="mcc-kv"><span class="k">Endpoint</span><span class="mcc-mono">/api/tunnel/register</span></div>
+              <div class="mcc-kv"><span class="k">Gates</span><span>fingerprint · token</span></div>
+              
+            </div>
+            <div class="mcc-card">
+              <div class="mcc-sect">Signed URL</div>
+              <span class="mcc-url">https://macmini-uek21.xhd2015.xyz/api/tunnel/register?token=6f1c…</span>
+              <div class="mcc-kv"><span class="k">Expires</span><span>never</span></div>
+              <div class="mcc-svc-detail-actions">
+                <button class="mcc-btn" type="button">Copy</button>
+                <button class="mcc-btn" type="button">Rotate</button>
+                <button class="mcc-btn mcc-btn-danger" type="button">Revoke</button>
+              </div>
+            </div>
+          </div>
+          <div class="mcc-grid2">
+            <div class="mcc-card">
+              <div class="mcc-sect">Peers</div>
+              <table class="mcc-conn-table">
+                <thead><tr><th>Peer</th><th>State</th><th>Remote</th><th>Since</th></tr></thead>
+                <tbody>
+                  <tr><td>work.dev</td><td>connected</td><td class="mcc-mono">via edge · 15:50 UTC</td><td class="mcc-mono">0:02:31</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="mcc-card">
+              <div class="mcc-sect">Connect a client</div>
+              <ul class="connect-steps">
+                <li><span class="who">macmini · this server</span><code>local-agent service --sys tunnel sign</code></li>
+                <li><span class="who">work.dev</span><code>remote-agent service --sys tunnel register --name work.dev &lt;url&gt;</code></li>
+                <li><span class="who">macmini · run through tunnel</span><code>remote-agent --tunnel work.dev exec hostname</code></li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="mcc-bottomnav">
+        <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+        <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+        <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+        <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+        <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+      </div>
+    </div>
+  </div>
+</section>
+
+</div>
+</body>
+</html>

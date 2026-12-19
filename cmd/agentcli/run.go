@@ -11,6 +11,7 @@ import (
 	"github.com/xhd2015/ai-critic/client"
 	agentskill "github.com/xhd2015/ai-critic/cmd/agentcli/skill"
 	"github.com/xhd2015/ai-critic/cmd/agentcli/testhooks"
+	"github.com/xhd2015/ai-critic/server/tunnelauth"
 	"github.com/xhd2015/less-gen/flags"
 )
 
@@ -47,6 +48,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	var server string
 	var token string
 	var aliasName string
+	var tunnelName string
 	var port int
 	var execUser string
 	var execCreds []string
@@ -57,6 +59,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	parser := flags.
 		String("--server", &server).
 		String("--token", &token).
+		String("--tunnel", &tunnelName).
 		String("--user", &execUser).
 		StringSlice("--with-tmp-credential", &execCreds).
 		String("--dir", &execDir).
@@ -88,6 +91,9 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	if err := validateAliasFlagConflicts(aliasName, server, tokenSpecified); err != nil {
 		return err
 	}
+	if err := validateTunnelFlagConflicts(tunnelName, aliasName, server, tokenSpecified); err != nil {
+		return err
+	}
 	activeAliasName = aliasName
 
 	if showSkill {
@@ -113,6 +119,9 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	}
 	if cmd != "exec" && (len(execCreds) > 0 || execDir != "") {
 		return fmt.Errorf("--dir and --with-tmp-credential are only supported for exec (got %q)", cmd)
+	}
+	if tunnelName != "" && cmd != "exec" {
+		return fmt.Errorf("--tunnel is only supported for the exec command (got %q)", cmd)
 	}
 
 	resolve := func() (*client.Client, error) {
@@ -168,7 +177,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	case "local":
 		return runLocal(rest)
 	case "exec":
-		return runExec(resolve, rest, execInherited{User: execUser, Credentials: execCreds, Dir: execDir})
+		return runExec(resolve, rest, execInherited{User: execUser, Credentials: execCreds, Dir: execDir, Tunnel: tunnelName})
 	case "request":
 		return runRequest(resolve, rest)
 	case "bash":
@@ -260,6 +269,28 @@ func validateAliasFlagConflicts(aliasName, server string, tokenSpecified bool) e
 	return nil
 }
 
+// validateTunnelFlagConflicts rejects --tunnel combined with any flag that
+// picks a different server or credential: --tunnel names a peer registered on
+// the server this invocation already targets.
+func validateTunnelFlagConflicts(tunnelName, aliasName, server string, tokenSpecified bool) error {
+	if tunnelName == "" {
+		return nil
+	}
+	if aliasName != "" {
+		return fmt.Errorf("--tunnel and --alias cannot be used together")
+	}
+	if server != "" {
+		return fmt.Errorf("--tunnel and --server cannot be used together")
+	}
+	if tokenSpecified {
+		return fmt.Errorf("--tunnel and --token cannot be used together")
+	}
+	if tunnelName != "" && !tunnelauth.ValidName(tunnelName) {
+		return fmt.Errorf("invalid tunnel name %q", tunnelName)
+	}
+	return nil
+}
+
 // resolveClient builds the API client for one invocation. An alias names the
 // server, so its token comes from the saved domain for that server.
 func resolveClient(server string, port int, token string, tokenSpecified bool, aliasName string) (*client.Client, error) {
@@ -344,7 +375,7 @@ func hasGlobalFlag(args []string, name string) bool {
 			return true
 		}
 		switch arg {
-		case "--server", "--token", "--port", "--alias":
+		case "--server", "--token", "--port", "--alias", "--tunnel":
 			if i+1 < len(args) {
 				i++
 			}

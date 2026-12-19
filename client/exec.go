@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/xhd2015/dot-pkgs/go-pkgs/file/tmpcred"
@@ -92,8 +93,13 @@ func (c *Client) Exec(req ExecRequest, handler ExecHandler) (int, error) {
 	if len(req.Stdin) > 0 && resp.Header.Get("X-Exec-Stdin") == "" {
 		return 0, fmt.Errorf("exec: the server ignored stdin (it is older than this client); deploy a matching server build")
 	}
+	return consumeExecEvents(resp.Body, handler)
+}
 
-	scanner := bufio.NewScanner(resp.Body)
+// consumeExecEvents scans an NDJSON exec stream (shared by /api/exec and
+// /api/tunnel/exec) and returns the remote exit code.
+func consumeExecEvents(body io.Reader, handler ExecHandler) (int, error) {
+	scanner := bufio.NewScanner(body)
 	// Chunks can be large (32 KiB on the server), so lift the default limit.
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 

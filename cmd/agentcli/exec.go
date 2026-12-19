@@ -27,6 +27,10 @@ Arguments after the command are forwarded verbatim, so 'exec ls -la /tmp'
 needs no separator. A leading '--' is accepted and ignored.
 
 Options (must come before the command):
+  --tunnel NAME                  run the command on a peer registered on the
+                                 server's Tunnel Service instead of on the
+                                 server itself (cannot be combined with
+                                 --alias, --server or --token).
   --user NAME                    run as that remote user through a login shell.
                                  The argv is forwarded element-for-element
                                  (/sbin/runuser -u NAME -- bash -lc
@@ -75,6 +79,9 @@ type execInherited struct {
 	User        string
 	Credentials []string
 	Dir         string
+	// Tunnel names a peer registered on the server's Tunnel Service. Empty
+	// means a direct server exec.
+	Tunnel string
 }
 
 type execFlags struct {
@@ -335,6 +342,9 @@ func runExec(resolve func() (*client.Client, error), args []string, inh execInhe
 	}
 
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+	if interactive && inh.Tunnel != "" {
+		return fmt.Errorf("exec: --tunnel does not support interactive PTY sessions; pipe stdin instead")
+	}
 	if interactive {
 		return runExecInteractive(resolve, argv, flags.User, creds)
 	}
@@ -344,19 +354,26 @@ func runExec(resolve func() (*client.Client, error), args []string, inh execInhe
 		return err
 	}
 
-	exitCode, err := cli.Exec(client.ExecRequest{
+	req := client.ExecRequest{
 		Stdin:          stdinBytes,
 		Argv:           argv,
 		User:           flags.User,
 		TmpCredentials: creds,
-	}, func(ev client.ExecEvent) {
+	}
+	handler := func(ev client.ExecEvent) {
 		switch ev.Type {
 		case "stdout":
 			os.Stdout.WriteString(ev.Data)
 		case "stderr":
 			os.Stderr.WriteString(ev.Data)
 		}
-	})
+	}
+	var exitCode int
+	if inh.Tunnel != "" {
+		exitCode, err = cli.TunnelExec(inh.Tunnel, req, handler)
+	} else {
+		exitCode, err = cli.Exec(req, handler)
+	}
 	if err != nil {
 		return err
 	}

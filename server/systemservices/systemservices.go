@@ -32,6 +32,7 @@ const (
 	GoModID     = "sys-go-mod-proxy"
 	OpenClawID  = "sys-openclaw"
 	HostMonID   = "sys-host-monitor"
+	TunnelID    = "sys-tunnel"
 )
 
 // Register adds every system service to m. Registration order is the order the
@@ -80,6 +81,12 @@ func Register(m *services.Manager) error {
 			Description: "Samples CPU and disk I/O so a later reboot can show which process caused the load",
 			Controller:  hostMonController{},
 		},
+		{
+			ID:          TunnelID,
+			Name:        "Tunnel Service",
+			Description: "Signed-URL WebSocket tunnel for outbound clients; peers register here, this server sends exec",
+			Controller:  tunnelController{},
+		},
 	}
 	for _, entry := range entries {
 		if registered[entry.ID] {
@@ -115,6 +122,10 @@ var (
 	_ services.SystemController        = &cloudFlareProxyController{}
 	_ services.SystemRestarter         = &cloudFlareProxyController{}
 	_ services.SystemHostProvider      = &cloudFlareProxyController{}
+	_ services.SystemController        = tunnelController{}
+	_ services.SystemLifecycle         = tunnelController{}
+	_ services.SystemRestarter         = tunnelController{}
+	_ services.SystemAutoStarter       = tunnelController{}
 )
 
 func boolPtr(v bool) *bool { return &v }
