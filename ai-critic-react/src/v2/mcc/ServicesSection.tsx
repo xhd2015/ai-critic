@@ -8,6 +8,8 @@ import { ServiceCard } from './ServiceCard';
 import { ServiceFormModal } from './ServiceFormModal';
 import { AddServiceButton } from './AddServiceButton';
 import { SystemServiceCard } from './SystemServiceCard';
+import { SudoPasswordModal } from './SudoPasswordModal';
+import { runZeroTierDaemonAction, type ZeroTierDaemonAction } from '../../api/zerotier';
 import { createDefaultForm, parseUpgradeSteps, parseUpgradeTimeoutInput, toFormState, type ServiceFormState } from './serviceFormState';
 import { disableMessage, enableMessage, parseEnvText } from './serviceFormat';
 
@@ -42,6 +44,7 @@ export function ServicesSection({ availableProviders }: ServicesSectionProps) {
     const [deleteTarget, setDeleteTarget] = useState<ServiceStatus | null>(null);
     const [disableTarget, setDisableTarget] = useState<ServiceStatus | null>(null);
     const [enableTarget, setEnableTarget] = useState<ServiceStatus | null>(null);
+    const [zeroTierSudo, setZeroTierSudo] = useState<{ action: ZeroTierDaemonAction; title: string; description: string; confirmLabel: string } | null>(null);
 
     const providerButtons = useMemo(
         () => availableProviders.filter((provider) => provider.available),
@@ -249,6 +252,23 @@ export function ServicesSection({ availableProviders }: ServicesSectionProps) {
         }
     };
 
+    const openZeroTierSudo = (action: ZeroTierDaemonAction) => {
+        const labels: Record<ZeroTierDaemonAction, { title: string; confirm: string; verb: string }> = {
+            'start': { title: 'Start ZeroTier daemon', confirm: 'Start', verb: 'Starting' },
+            'stop': { title: 'Stop ZeroTier daemon', confirm: 'Stop', verb: 'Stopping' },
+            'restart': { title: 'Restart ZeroTier daemon', confirm: 'Restart', verb: 'Restarting' },
+            'enable-autostart': { title: 'Enable ZeroTier auto-start', confirm: 'Enable', verb: 'Enabling' },
+            'disable-autostart': { title: 'Disable ZeroTier auto-start', confirm: 'Disable', verb: 'Disabling' },
+        };
+        const label = labels[action];
+        setZeroTierSudo({
+            action,
+            title: label.title,
+            confirmLabel: label.confirm,
+            description: `${label.verb} the ZeroTier One daemon needs sudo. Enter your sudo password; it is used for this request only.`,
+        });
+    };
+
     return (
         <section className="mcc-service-section">
             <div className="mcc-section-header">
@@ -322,12 +342,14 @@ export function ServicesSection({ availableProviders }: ServicesSectionProps) {
                                     ? () => openServicePage('ws-proxy')
                                     : service.id === 'sys-tunnel'
                                         ? () => openServicePage('tunnel')
-                                        : undefined}
-                            onStart={() => handleAction(() => startService(service.id))}
-                            onStop={() => handleAction(() => stopService(service.id))}
-                            onRestart={() => handleAction(() => restartService(service.id))}
-                            onDisable={() => setDisableTarget(service)}
-                            onEnable={() => setEnableTarget(service)}
+                                        : service.id === 'sys-zerotier'
+                                            ? () => openServicePage('zerotier')
+                                            : undefined}
+                            onStart={() => service.id === 'sys-zerotier' ? openZeroTierSudo('start') : handleAction(() => startService(service.id))}
+                            onStop={() => service.id === 'sys-zerotier' ? openZeroTierSudo('stop') : handleAction(() => stopService(service.id))}
+                            onRestart={() => service.id === 'sys-zerotier' ? openZeroTierSudo('restart') : handleAction(() => restartService(service.id))}
+                            onDisable={() => service.id === 'sys-zerotier' ? openZeroTierSudo('disable-autostart') : setDisableTarget(service)}
+                            onEnable={() => service.id === 'sys-zerotier' ? openZeroTierSudo('enable-autostart') : setEnableTarget(service)}
                             onRefresh={() => { void refreshServices(); }}
                         />
                     ))}
@@ -381,6 +403,20 @@ export function ServicesSection({ availableProviders }: ServicesSectionProps) {
                         setEnableTarget(null);
                     }}
                     onClose={() => setEnableTarget(null)}
+                />
+            )}
+
+            {zeroTierSudo && (
+                <SudoPasswordModal
+                    title={zeroTierSudo.title}
+                    description={zeroTierSudo.description}
+                    confirmLabel={zeroTierSudo.confirmLabel}
+                    busyLabel="Working…"
+                    onSubmit={async (password) => {
+                        await runZeroTierDaemonAction(zeroTierSudo.action, password);
+                        await refreshServices();
+                    }}
+                    onClose={() => setZeroTierSudo(null)}
                 />
             )}
 

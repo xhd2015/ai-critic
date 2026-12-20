@@ -8,6 +8,7 @@ export { PortListRoute } from './PortListRoute';
 export { WSProxyPage } from './WSProxyPage';
 export { HTTPProxyPage } from './HTTPProxyPage';
 export { TunnelPage } from './TunnelPage';
+export { ZeroTierPage } from './ZeroTierPage';
 export { CloudflareDiagnosticsRoute } from './CloudflareDiagnosticsRoute';
 export { PortDiagnoseRoute } from './PortDiagnoseRoute';
 export { TerminalView, TerminalManager } from './terminal';

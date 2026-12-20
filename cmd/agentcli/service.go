@@ -57,6 +57,10 @@ Subcommands:
       tokens, or register this machine as a peer with a signed URL.
       Run 'service --sys tunnel --help' for details.
 
+  --sys zerotier <status|join|leave> [...]
+      Operate the local ZeroTier One service (IP-only, no DNS profile).
+      Run 'service --sys zerotier --help' for details.
+
 Note: some system services are status-only and expose no start/stop.
 `
 

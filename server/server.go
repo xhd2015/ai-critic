@@ -104,6 +104,7 @@ import (
 	"github.com/xhd2015/ai-critic/server/tunnel"
 	"github.com/xhd2015/ai-critic/server/usage"
 	"github.com/xhd2015/ai-critic/server/wrkprojects"
+	"github.com/xhd2015/ai-critic/server/zerotier"
 	"github.com/xhd2015/kool/pkgs/web"
 	"github.com/xhd2015/wrk/wrkcli/wrkserver"
 )
@@ -767,6 +768,10 @@ func RegisterAPI(mux *http.ServeMux) error {
 	// register endpoint is exempted from session auth in the middleware skip
 	// list above and enforces its fingerprint + token gates itself.
 	tunnel.RegisterAPI(mux)
+
+	// ZeroTier Service API: local daemon status, memory-only token unlock,
+	// network join/leave and password-gated daemon lifecycle.
+	zerotier.RegisterAPI(mux)
 
 	// System services: the server's own in-process subsystems, listed next to
 	// user services in the GUI and the CLI.

@@ -24,6 +24,17 @@ import (
 	"github.com/xhd2015/less-gen/flags"
 )
 
+const serviceSysHelp = `Usage: remote-agent service --sys <subsystem> <subcommand> [args...]
+
+Operate server-owned system services.
+
+Subsystems:
+  tunnel      Signed-URL WebSocket tunnel peers and tokens.
+              Run 'service --sys tunnel --help' for details.
+  zerotier    Local ZeroTier One daemon, network membership and peers.
+              Run 'service --sys zerotier --help' for details.
+`
+
 const serviceSysTunnelHelp = `Usage: remote-agent service --sys tunnel <subcommand> [args...]
 
 Operate the server-owned Tunnel Service (system service "Tunnel Service").
@@ -85,14 +96,16 @@ Options:
 // runServiceSys dispatches `service --sys <subsystem> ...`.
 func runServiceSys(resolve func() (*client.Client, error), args []string) error {
 	if len(args) == 0 || wantsHelp(args) {
-		fmt.Print(serviceSysTunnelHelp)
+		fmt.Print(serviceSysHelp)
 		return nil
 	}
 	switch args[0] {
 	case "tunnel":
 		return runServiceSysTunnel(resolve, args[1:])
+	case "zerotier":
+		return runServiceSysZeroTier(resolve, args[1:])
 	default:
-		return fmt.Errorf("unknown --sys subsystem: %s (supported: tunnel)", args[0])
+		return fmt.Errorf("unknown --sys subsystem: %s (supported: tunnel, zerotier)", args[0])
 	}
 }
 

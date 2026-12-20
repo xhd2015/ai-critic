@@ -1,0 +1,904 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ZeroTier Service — Service tab mockup</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --panel: #0f172a;
+    --line: #334155;
+    --line-soft: #1e293b;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --dim: #64748b;
+    --blue: #60a5fa;
+    --green: #4ade80;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --violet: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 18px 12px 56px;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap { max-width: 1520px; margin: 0 auto; }
+  h1 { margin: 0 0 6px; font-size: 20px; letter-spacing: -0.01em; }
+  .lead { margin: 0 0 6px; max-width: 980px; color: #cbd5e1; font-size: 13px; }
+  .lead b { color: var(--text); }
+  .lead code, .legend code, .hint code, .change code {
+    font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #cbd5e1;
+    background: #172033;
+    border: 1px solid #263146;
+    border-radius: 4px;
+    padding: 0 4px;
+  }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 8px 10px;
+    margin: 12px 0 22px; font-size: 12px; color: var(--muted);
+  }
+  .legend span {
+    border: 1px solid #263146; border-radius: 8px; padding: 5px 9px;
+    background: rgba(30, 41, 59, 0.45);
+  }
+  .legend b { color: #cbd5e1; font-weight: 600; }
+
+  .pair { margin: 0 0 30px; }
+  .pair-head h2 { margin: 0 0 4px; font-size: 15px; color: #e2e8f0; }
+  .change { margin: 0 0 10px; font-size: 12.5px; color: #fcd34d; }
+  .change b { color: #fde68a; }
+  .frames {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  @media (min-width: 860px) {
+    .frames { grid-template-columns: repeat(2, minmax(0, 390px)); justify-content: center; }
+  }
+  .frame {
+    margin: 0;
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    overflow: hidden;
+    background: var(--panel);
+  }
+  .frame-label {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    padding: 8px 12px; font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase;
+    color: var(--muted); background: #172033; border-bottom: 1px solid var(--line);
+  }
+  .frame-label b { color: var(--text); font-weight: 600; }
+  .frame-label .after { color: var(--green); }
+  .frame-label .before { color: var(--muted); }
+
+  /* ---------- product shell (copied from MobileCodingConnector) ---------- */
+  .mcc {
+    position: relative;
+    background: #0f172a;
+    color: #f1f5f9;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    text-align: left;
+    min-width: 0;
+  }
+  .mcc-topbar {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 16px;
+    background: #1e293b; border-bottom: 1px solid #334155;
+  }
+  .mcc-menu-btn, .mcc-profile-btn {
+    background: none; border: none; color: #94a3b8; padding: 6px;
+    border-radius: 8px; line-height: 1; font-size: 16px;
+  }
+  .mcc-project-section { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+  .mcc-title { flex: 1; font-weight: 600; font-size: 16px; color: #f1f5f9; }
+  .mcc-profile-btn { margin-left: auto; flex-shrink: 0; }
+  .mcc-content { min-width: 0; }
+  .mcc-section-header { display: flex; align-items: center; gap: 4px; padding: 20px 16px 12px; }
+  .mcc-section-header h2 { font-size: 20px; font-weight: 600; margin: 0; line-height: 28px; color: #f1f5f9; }
+  .mcc-service-section { padding-top: 8px; }
+  .mcc-service-group { margin-bottom: 20px; }
+  .mcc-service-group-title { margin: 0; padding: 0 16px 4px; font-size: 15px; font-weight: 600; color: #e2e8f0; }
+  .mcc-service-subtitle { padding: 0 16px 12px; color: #94a3b8; font-size: 13px; line-height: 1.5; }
+  .mcc-service-list { padding: 0 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; max-width: 100%; }
+  .mcc-port-card {
+    background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 16px; min-width: 0;
+  }
+  .mcc-service-card { min-width: 0; max-width: 100%; }
+  .mcc-service-card--system { background: linear-gradient(180deg, rgba(30, 41, 59, 0.82), rgba(15, 23, 42, 0.94)); }
+  .mcc-service-card--running { border-color: rgba(34, 197, 94, 0.25); }
+  .mcc-service-card-top { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+  .mcc-service-card-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+  .mcc-port-label { font-size: 16px; font-weight: 600; color: #f1f5f9; min-width: 0; overflow-wrap: anywhere; }
+  .mcc-service-openable { cursor: pointer; }
+  .mcc-service-card-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .mcc-service-kind-badge,
+  .mcc-service-status-badge {
+    padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    letter-spacing: 0.04em; text-transform: uppercase; white-space: nowrap;
+  }
+  .mcc-service-kind-badge { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; }
+  .mcc-service-status-badge--running { background: rgba(34, 197, 94, 0.14); color: #4ade80; }
+  .mcc-service-status-badge--stopped { background: rgba(100, 116, 139, 0.16); color: #cbd5e1; }
+  .mcc-service-description { color: #94a3b8; font-size: 13px; line-height: 1.5; }
+  .mcc-service-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 12px; color: #94a3b8; font-size: 12px; }
+  .mcc-service-hosts { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .mcc-service-host {
+    display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto; gap: 8px;
+    align-items: center; font-size: 12px; color: #cbd5e1;
+  }
+  .mcc-service-host-dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; }
+  .mcc-service-host--live .mcc-service-host-dot { background: #4ade80; }
+  .mcc-service-host-dials, .mcc-service-host-state { color: #94a3b8; white-space: nowrap; }
+  .mcc-port-actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+  .mcc-port-action-btn {
+    padding: 8px 16px; background: #334155; border: none; border-radius: 6px;
+    color: #94a3b8; font-size: 13px; cursor: pointer; transition: all 0.2s;
+  }
+  .mcc-port-action-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .mcc-btn {
+    background: var(--mcc-bg-panel, #171a23); border: 1px solid var(--mcc-border, #2a2f3d);
+    color: inherit; border-radius: 7px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+  }
+  .mcc-btn-primary { border-color: #60a5fa; color: #60a5fa; }
+  .mcc-btn-danger { border-color: rgba(248, 113, 113, 0.5); color: #f87171; }
+  .mcc-bottomnav {
+    display: flex; background: #1e293b; border-top: 1px solid #334155; padding: 8px 0;
+  }
+  .mcc-nav-btn {
+    flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px;
+    padding: 8px 4px; background: none; border: none; color: #64748b;
+    font-size: 11px; min-width: 0;
+  }
+  .mcc-nav-btn.active { color: #60a5fa; }
+  .mcc-nav-btn .ico { font-size: 16px; line-height: 1; }
+
+  /* ---------- detail page shell (copied from HTTPProxyPage / WSProxyPage) ---------- */
+  .mcc-ws-page { max-width: 980px; margin: 0 auto; padding: 16px; min-width: 0; }
+  .mcc-crumb { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: #8b93a7; margin-bottom: 12px; flex-wrap: wrap; }
+  .mcc-crumb-link { color: #60a5fa; }
+  .mcc-crumb-sep { margin: 0 6px; color: #4b5262; }
+  .mcc-headerbar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  .mcc-headerbar h2 { margin: 0; font-size: 16px; }
+  .mcc-pill { font-size: 11px; padding: 2px 10px; border-radius: 20px; font-weight: 600; white-space: nowrap; }
+  .mcc-pill.run { background: rgba(52, 211, 153, 0.12); color: #34d399; }
+  .mcc-pill.stop { background: rgba(139, 147, 167, 0.15); color: #8b93a7; }
+  /* Phone frames are 390px wide even when the mockup page is open on a desktop
+     viewport; the product's 720px viewport media query would wrongly turn the
+     cards into two columns inside the frame. Keep the narrow (mobile) layout. */
+  .mcc-grid2 { display: grid; grid-template-columns: 1fr; gap: 12px; margin-bottom: 12px; }
+  .mcc-card {
+    background: #171a23; border: 1px solid #2a2f3d; border-radius: 10px; padding: 12px; min-width: 0;
+  }
+  .mcc-sect { font-size: 11.5px; color: #8b93a7; text-transform: uppercase; letter-spacing: 0.07em; margin: 0 0 8px; }
+  .mcc-kv {
+    display: flex; justify-content: space-between; gap: 10px; padding: 5px 0;
+    border-bottom: 1px solid #2a2f3d; font-size: 12.5px; min-width: 0;
+  }
+  .mcc-kv:last-child { border-bottom: none; }
+  .mcc-kv > span:first-child { color: #8b93a7; white-space: nowrap; }
+  .mcc-kv > span:last-child { min-width: 0; overflow-wrap: anywhere; text-align: right; }
+  .mcc-mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11.5px; }
+  .mcc-svc-detail-actions { display: flex; gap: 8px; margin: 10px 0 0; flex-wrap: wrap; }
+  .mcc-svc-detail-hint { margin-top: 8px; font-size: 11.5px; color: #8b93a7; }
+  .mcc-empty { color: #8b93a7; font-size: 12.5px; padding: 6px 0; }
+  .mcc-input {
+    width: 100%; min-width: 0; background: rgba(15, 23, 42, 0.75);
+    border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 7px;
+    color: #cbd5e1; padding: 8px 10px; font: 12px ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  .mcc-input::placeholder { color: #64748b; }
+  .mcc-conn-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .mcc-conn-table th {
+    text-align: left; color: #8b93a7; font-size: 11px; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.04em; padding: 4px 8px 6px 0;
+  }
+  .mcc-conn-table td { padding: 6px 8px 6px 0; border-top: 1px solid #2a2f3d; vertical-align: top; }
+  .mcc-conn-table td:last-child, .mcc-conn-table th:last-child { padding-right: 0; text-align: right; }
+  .connect-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+  .connect-steps li { display: grid; gap: 2px; }
+  .connect-steps .who { font-size: 11px; color: #8b93a7; text-transform: uppercase; letter-spacing: 0.04em; }
+  .connect-steps code {
+    font: 11px/1.5 ui-monospace, "SF Mono", Menlo, monospace; color: #cbd5e1;
+    background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 6px; padding: 5px 8px; overflow-wrap: anywhere; word-break: break-all;
+  }
+
+  /* ---------- sudo unlock dialog (overlay inside the phone frame) ---------- */
+  .mcc-modal-backdrop {
+    position: absolute; inset: 0; z-index: 10;
+    display: flex; align-items: flex-start; justify-content: center;
+    padding: 56px 16px 16px;
+    background: rgba(2, 6, 23, 0.76);
+  }
+  .mcc-modal-backdrop .changed { width: 100%; max-width: 336px; }
+  .mcc-modal {
+    background: #1e293b; border: 1px solid #334155; border-radius: 14px;
+    padding: 16px; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  }
+  .mcc-modal-title { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: #f1f5f9; }
+  .mcc-modal-desc { margin: 0 0 12px; color: #94a3b8; font-size: 12.5px; line-height: 1.5; }
+  .mcc-modal-desc code {
+    font: 11px ui-monospace, "SF Mono", Menlo, monospace; color: #cbd5e1;
+    background: rgba(15, 23, 42, 0.75); border: 1px solid rgba(148, 163, 184, 0.14);
+    border-radius: 4px; padding: 0 4px;
+  }
+  .mcc-modal-label {
+    display: block; margin: 0 0 5px; color: #cbd5e1;
+    font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .mcc-modal-input {
+    width: 100%; min-width: 0; background: rgba(15, 23, 42, 0.75);
+    border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 8px;
+    color: #f1f5f9; padding: 9px 10px; font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  .mcc-modal-input::placeholder { color: #64748b; }
+  .mcc-modal-hint { margin-top: 7px; font-size: 11.5px; color: #8b93a7; line-height: 1.45; }
+  .mcc-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+
+  /* ---------- diff marker: dashed outline around exactly what changed ---------- */
+  .changed {
+    position: relative;
+    outline: 2px dashed var(--amber);
+    outline-offset: 4px;
+    border-radius: 12px;
+  }
+  .changed > .chg-tag {
+    position: absolute; top: -12px; right: 8px; z-index: 2;
+    font-size: 10px; font-weight: 700; letter-spacing: 0.04em;
+    color: #0f172a; background: var(--amber); border-radius: 999px; padding: 1px 8px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>ZeroTier · Service tab</h1>
+<p class="lead">
+  复用本机已装好的 ZeroTier One（网络 <code>a581878f7da405a1</code>，网段 <code>10.200.241.0/24</code>，本机 <code>10.200.241.196</code>）。
+  ai-critic 通过 ZeroTier 守护进程的本地 API 读取节点/网络/对端状态，并在 Service tab 与 CLI 中提供加入/离开网络、启停守护进程的控制。
+</p>
+<p class="lead">
+  <b>首期只做 IP 互通</b>：不生成 iOS DNS profile（上一轮 <code>The DNS settings service encountered an internal error</code> 的路径），不修改 Central 的 DNS 设置；iPhone 直接在 Safari 里输入 <code>http://10.200.241.196:23712</code>。
+</p>
+<p class="lead">
+  <b>Token 获取</b>：点 <b>Unlock token</b> 后在界面输入 sudo 密码，服务端仅在该请求内读取 ZeroTier token 并存于内存；界面只展示服务端 mask 后的 token，不保存密码、不安装 helper、不主动执行任何命令。
+</p>
+<div class="legend">
+  <span><b>UI</b> Service tab → System Services → <b>ZeroTier</b>（system 徽标 + Detail）</span>
+  <span><b>Detail</b> 节点状态 · 已加入网络 / 托管 IP · peers</span>
+  <span><b>CLI</b> <code>remote-agent service --sys zerotier status|join|leave</code></span>
+  <span><b>now</b> 目标网络 <code>a581878f7da405a1</code> · IP <code>10.200.241.196/24</code></span>
+  <span><b>Token</b> 服务端 mask · 仅内存 · sudo 密码弹窗</span>
+</div>
+
+<!-- ===================== PAIR 1 ===================== -->
+<section class="pair" id="pair-list">
+  <div class="pair-head">
+    <h2>1 · Service tab · System Services 列表</h2>
+    <p class="change"><b>变化:</b> System Services 列表末尾新增 <b>ZeroTier</b> 系统服务卡片（system 徽标、Detail 入口、当前网络与托管 IP 摘要）。</p>
+  </div>
+  <div class="frames">
+
+    <!-- BEFORE -->
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="before">Before</b><span>Service tab · phone</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <section class="mcc-service-section">
+            <div class="mcc-section-header"><h2>Services</h2></div>
+            <div class="mcc-service-group">
+              <h3 class="mcc-service-group-title">System Services</h3>
+              <div class="mcc-service-subtitle">Services the server owns and runs in-process; not editable commands.</div>
+              <div class="mcc-service-list">
+                <div class="mcc-port-card mcc-service-card mcc-service-card--system mcc-service-card--running">
+                  <div class="mcc-service-card-top">
+                    <div class="mcc-service-card-title-row">
+                      <span class="mcc-port-label">Host Monitor</span>
+                      <div class="mcc-service-card-badges">
+                        <span class="mcc-service-kind-badge">system</span>
+                        <span class="mcc-service-status-badge mcc-service-status-badge--running">Running</span>
+                      </div>
+                    </div>
+                    <div class="mcc-service-description">Samples CPU and disk I/O so a later reboot can show which process caused the load</div>
+                  </div>
+                  <div class="mcc-service-meta"><span>Running</span><span>Auto-start: on</span></div>
+                  <div class="mcc-port-actions">
+                    <button class="mcc-port-action-btn" type="button" disabled>Start</button>
+                    <button class="mcc-port-action-btn" type="button">Restart</button>
+                    <button class="mcc-port-action-btn" type="button">Stop</button>
+                    <button class="mcc-port-action-btn" type="button">Logs</button>
+                  </div>
+                </div>
+
+                <div class="mcc-port-card mcc-service-card mcc-service-card--system mcc-service-card--running">
+                  <div class="mcc-service-card-top">
+                    <div class="mcc-service-card-title-row">
+                      <span class="mcc-port-label mcc-service-openable">Tunnel Service</span>
+                      <div class="mcc-service-card-badges">
+                        <span class="mcc-service-kind-badge">system</span>
+                        <span class="mcc-service-status-badge mcc-service-status-badge--running">Running</span>
+                        <button class="mcc-btn" type="button">Detail</button>
+                      </div>
+                    </div>
+                    <div class="mcc-service-description">Signed-URL WebSocket tunnel for outbound clients; peers register here, this server sends exec.</div>
+                  </div>
+                  <div class="mcc-service-meta"><span>1 peer connected</span><span>Auto-start: on</span></div>
+                  <ul class="mcc-service-hosts">
+                    <li class="mcc-service-host mcc-service-host--live">
+                      <span class="mcc-service-host-dot" aria-hidden="true"></span>
+                      <span>work.dev</span>
+                      <span class="mcc-service-host-dials">since 15:50 UTC</span>
+                      <span class="mcc-service-host-state">connected</span>
+                    </li>
+                  </ul>
+                  <div class="mcc-port-actions">
+                    <button class="mcc-port-action-btn" type="button" disabled>Start</button>
+                    <button class="mcc-port-action-btn" type="button">Restart</button>
+                    <button class="mcc-port-action-btn" type="button">Stop</button>
+                    <button class="mcc-port-action-btn" type="button">Logs</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+      </div>
+    </figure>
+
+    <!-- AFTER -->
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="after">After</b><span>Service tab · phone</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <section class="mcc-service-section">
+            <div class="mcc-section-header"><h2>Services</h2></div>
+            <div class="mcc-service-group">
+              <h3 class="mcc-service-group-title">System Services</h3>
+              <div class="mcc-service-subtitle">Services the server owns and runs in-process; not editable commands.</div>
+              <div class="mcc-service-list">
+                <div class="mcc-port-card mcc-service-card mcc-service-card--system mcc-service-card--running">
+                  <div class="mcc-service-card-top">
+                    <div class="mcc-service-card-title-row">
+                      <span class="mcc-port-label">Host Monitor</span>
+                      <div class="mcc-service-card-badges">
+                        <span class="mcc-service-kind-badge">system</span>
+                        <span class="mcc-service-status-badge mcc-service-status-badge--running">Running</span>
+                      </div>
+                    </div>
+                    <div class="mcc-service-description">Samples CPU and disk I/O so a later reboot can show which process caused the load</div>
+                  </div>
+                  <div class="mcc-service-meta"><span>Running</span><span>Auto-start: on</span></div>
+                  <div class="mcc-port-actions">
+                    <button class="mcc-port-action-btn" type="button" disabled>Start</button>
+                    <button class="mcc-port-action-btn" type="button">Restart</button>
+                    <button class="mcc-port-action-btn" type="button">Stop</button>
+                    <button class="mcc-port-action-btn" type="button">Logs</button>
+                  </div>
+                </div>
+
+                <div class="mcc-port-card mcc-service-card mcc-service-card--system mcc-service-card--running">
+                  <div class="mcc-service-card-top">
+                    <div class="mcc-service-card-title-row">
+                      <span class="mcc-port-label mcc-service-openable">Tunnel Service</span>
+                      <div class="mcc-service-card-badges">
+                        <span class="mcc-service-kind-badge">system</span>
+                        <span class="mcc-service-status-badge mcc-service-status-badge--running">Running</span>
+                        <button class="mcc-btn" type="button">Detail</button>
+                      </div>
+                    </div>
+                    <div class="mcc-service-description">Signed-URL WebSocket tunnel for outbound clients; peers register here, this server sends exec.</div>
+                  </div>
+                  <div class="mcc-service-meta"><span>1 peer connected</span><span>Auto-start: on</span></div>
+                  <ul class="mcc-service-hosts">
+                    <li class="mcc-service-host mcc-service-host--live">
+                      <span class="mcc-service-host-dot" aria-hidden="true"></span>
+                      <span>work.dev</span>
+                      <span class="mcc-service-host-dials">since 15:50 UTC</span>
+                      <span class="mcc-service-host-state">connected</span>
+                    </li>
+                  </ul>
+                  <div class="mcc-port-actions">
+                    <button class="mcc-port-action-btn" type="button" disabled>Start</button>
+                    <button class="mcc-port-action-btn" type="button">Restart</button>
+                    <button class="mcc-port-action-btn" type="button">Stop</button>
+                    <button class="mcc-port-action-btn" type="button">Logs</button>
+                  </div>
+                </div>
+
+                <div class="changed">
+                  <span class="chg-tag">变化</span>
+                  <div class="mcc-port-card mcc-service-card mcc-service-card--system mcc-service-card--running">
+                    <div class="mcc-service-card-top">
+                      <div class="mcc-service-card-title-row">
+                        <span class="mcc-port-label mcc-service-openable">ZeroTier</span>
+                        <div class="mcc-service-card-badges">
+                          <span class="mcc-service-kind-badge">system</span>
+                          <span class="mcc-service-status-badge mcc-service-status-badge--running">Running</span>
+                          <button class="mcc-btn" type="button">Detail</button>
+                        </div>
+                      </div>
+                      <div class="mcc-service-description">Overlay network for device-to-device IP access; no DNS profile in this phase.</div>
+                    </div>
+                    <div class="mcc-service-meta"><span>10.200.241.196 · a581878f…</span><span>Auto-start: on</span></div>
+                    <ul class="mcc-service-hosts">
+                      <li class="mcc-service-host mcc-service-host--live">
+                        <span class="mcc-service-host-dot" aria-hidden="true"></span>
+                        <span class="mcc-mono">a581878f7da405a1</span>
+                        <span class="mcc-service-host-dials">10.200.241.196/24</span>
+                        <span class="mcc-service-host-state">OK</span>
+                      </li>
+                    </ul>
+                    <div class="mcc-port-actions">
+                      <button class="mcc-port-action-btn" type="button" disabled>Start</button>
+                      <button class="mcc-port-action-btn" type="button">Restart</button>
+                      <button class="mcc-port-action-btn" type="button">Stop</button>
+                      <button class="mcc-port-action-btn" type="button">Logs</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+      </div>
+    </figure>
+  </div>
+</section>
+
+<!-- ===================== PAIR 2 ===================== -->
+<section class="pair" id="pair-detail">
+  <div class="pair-head">
+    <h2>2 · ZeroTier Detail · 加入网络前 / 后</h2>
+    <p class="change"><b>变化:</b> Detail 页在加入 <code>a581878f7da405a1</code> 后，Network 卡片显示 <code>OK</code> 与托管 IP <code>10.200.241.196/24</code>，Peers 出现对端，Connect an iPhone 给出按 IP 访问的地址。</p>
+  </div>
+  <div class="frames">
+
+    <!-- BEFORE -->
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="before">Before</b><span>Detail · no network joined</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <div class="mcc-ws-page">
+            <div class="mcc-crumb"><span class="mcc-crumb-link">Services</span><span class="mcc-crumb-sep">/</span><span>ZeroTier</span></div>
+            <div class="mcc-headerbar"><h2>ZeroTier</h2><span class="mcc-pill run">running</span></div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Status</div>
+                <div class="mcc-kv"><span class="k">Node ID</span><span class="mcc-mono">07b0c2eb4c</span></div>
+                <div class="mcc-kv"><span class="k">Version</span><span class="mcc-mono">1.16.2</span></div>
+                <div class="mcc-kv"><span class="k">Daemon</span><span>running</span></div>
+                <div class="mcc-kv"><span class="k">Auto-start</span><span>on</span></div>
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Access</div>
+                <div class="mcc-kv"><span class="k">Token</span><span class="mcc-mono">••••••••••••••••••••7c2e</span></div>
+                <div class="mcc-kv"><span class="k">Source</span><span>memory only</span></div>
+                <div class="mcc-kv"><span class="k">Network API</span><span class="mcc-mono">127.0.0.1:9993</span></div>
+                <div class="mcc-svc-detail-hint">Server-masked token; the full value never reaches the browser.</div>
+              </div>
+            </div>
+
+            <div class="changed">
+              <span class="chg-tag">变化</span>
+              <div class="mcc-grid2">
+                <div class="mcc-card">
+                  <div class="mcc-sect" style="margin-top: 0">Network</div>
+                  <div class="mcc-empty">No network joined.</div>
+                  <input class="mcc-input" type="text" placeholder="16-hex network ID" aria-label="Network ID" />
+                  <div class="mcc-svc-detail-actions">
+                    <button class="mcc-btn mcc-btn-primary" type="button">Join</button>
+                  </div>
+                  <div class="mcc-svc-detail-hint">Joining assigns an overlay IP only; DNS servers and routes are not changed.</div>
+                </div>
+                <div class="mcc-card">
+                  <div class="mcc-sect" style="margin-top: 0">Peers</div>
+                  <div class="mcc-empty">No peers connected.</div>
+                </div>
+                <div class="mcc-card">
+                  <div class="mcc-sect" style="margin-top: 0">Connect an iPhone</div>
+                  <ul class="connect-steps">
+                    <li><span class="who">1 · iPhone</span><code>Install ZeroTier One from the App Store</code></li>
+                    <li><span class="who">2 · network</span><code>Join a network above, then enter its ID on the iPhone</code></li>
+                    <li><span class="who">3 · authorize</span><code>ZeroTier Central → Members → Authorized</code></li>
+                    <li><span class="who">4 · Safari</span><code>http://&lt;this host's overlay IP&gt;:23712/ping</code></li>
+                  </ul>
+                  <div class="mcc-svc-detail-hint">IP-only in this phase. No DNS profile is generated.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+      </div>
+    </figure>
+
+    <!-- AFTER -->
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="after">After</b><span>Detail · joined a581878f7da405a1</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <div class="mcc-ws-page">
+            <div class="mcc-crumb"><span class="mcc-crumb-link">Services</span><span class="mcc-crumb-sep">/</span><span>ZeroTier</span></div>
+            <div class="mcc-headerbar"><h2>ZeroTier</h2><span class="mcc-pill run">running</span></div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Status</div>
+                <div class="mcc-kv"><span class="k">Node ID</span><span class="mcc-mono">07b0c2eb4c</span></div>
+                <div class="mcc-kv"><span class="k">Version</span><span class="mcc-mono">1.16.2</span></div>
+                <div class="mcc-kv"><span class="k">Daemon</span><span>running</span></div>
+                <div class="mcc-kv"><span class="k">Auto-start</span><span>on</span></div>
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Access</div>
+                <div class="mcc-kv"><span class="k">Token</span><span class="mcc-mono">••••••••••••••••••••7c2e</span></div>
+                <div class="mcc-kv"><span class="k">Source</span><span>memory only</span></div>
+                <div class="mcc-kv"><span class="k">Network API</span><span class="mcc-mono">127.0.0.1:9993</span></div>
+                <div class="mcc-svc-detail-hint">Server-masked token; the full value never reaches the browser.</div>
+              </div>
+            </div>
+
+            <div class="changed">
+              <span class="chg-tag">变化</span>
+              <div class="mcc-grid2">
+                <div class="mcc-card">
+                  <div class="mcc-sect" style="margin-top: 0">Network</div>
+                  <div class="mcc-kv"><span class="k">Network</span><span class="mcc-mono">a581878f7da405a1</span></div>
+                  <div class="mcc-kv"><span class="k">Status</span><span>OK</span></div>
+                  <div class="mcc-kv"><span class="k">Managed IP</span><span class="mcc-mono">10.200.241.196/24</span></div>
+                  <div class="mcc-kv"><span class="k">Interface</span><span class="mcc-mono">feth…</span></div>
+                  <div class="mcc-kv"><span class="k">Managed DNS</span><span>off (phase 1)</span></div>
+                  <div class="mcc-svc-detail-actions">
+                    <button class="mcc-btn" type="button">Copy network ID</button>
+                    <button class="mcc-btn mcc-btn-danger" type="button">Leave</button>
+                  </div>
+                  <div class="mcc-svc-detail-hint">The network's DNS servers are ignored here; no iPhone DNS profile is generated in this phase.</div>
+                </div>
+                <div class="mcc-card">
+                  <div class="mcc-sect" style="margin-top: 0">Peers</div>
+                  <table class="mcc-conn-table">
+                    <thead>
+                      <tr><th>Peer</th><th>Role</th><th>Path</th><th>Latency</th></tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td class="mcc-mono">c93e5a1b02</td>
+                        <td>LEAF</td>
+                        <td>DIRECT</td>
+                        <td class="mcc-mono">34 ms</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  <div class="mcc-svc-detail-hint">RELAY means TCP fallback; throughput is lower but connectivity still works.</div>
+                </div>
+                <div class="mcc-card">
+                  <div class="mcc-sect" style="margin-top: 0">Connect an iPhone</div>
+                  <ul class="connect-steps">
+                    <li><span class="who">1 · iPhone</span><code>Install ZeroTier One from the App Store</code></li>
+                    <li><span class="who">2 · network</span><code>a581878f7da405a1</code></li>
+                    <li><span class="who">3 · authorize</span><code>ZeroTier Central → Members → Authorized</code></li>
+                    <li><span class="who">4 · Safari</span><code>http://10.200.241.196:23712/ping</code></li>
+                  </ul>
+                  <div class="mcc-svc-detail-hint">IP-only in this phase. No DNS profile is generated.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+      </div>
+    </figure>
+  </div>
+</section>
+
+<!-- ===================== PAIR 3 ===================== -->
+<section class="pair" id="pair-unlock">
+  <div class="pair-head">
+    <h2>3 · ZeroTier Detail · Access token 解锁</h2>
+    <p class="change"><b>变化:</b> Access 卡片从 <code>Token locked</code> + <b>Unlock token</b> 按钮变为服务端 mask 的 token 与 <code>memory only</code> 来源。</p>
+  </div>
+  <div class="frames">
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="before">Before</b><span>Detail · token locked</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <div class="mcc-ws-page">
+            <div class="mcc-crumb"><span class="mcc-crumb-link">Services</span><span class="mcc-crumb-sep">/</span><span>ZeroTier</span></div>
+            <div class="mcc-headerbar"><h2>ZeroTier</h2><span class="mcc-pill run">running</span></div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Status</div>
+                <div class="mcc-kv"><span class="k">Node ID</span><span class="mcc-mono">07b0c2eb4c</span></div>
+                <div class="mcc-kv"><span class="k">Version</span><span class="mcc-mono">1.16.2</span></div>
+                <div class="mcc-kv"><span class="k">Daemon</span><span>running</span></div>
+                <div class="mcc-kv"><span class="k">Auto-start</span><span>on</span></div>
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Access</div>
+                <div class="mcc-kv"><span class="k">Token</span><span>locked</span></div>
+                <div class="mcc-kv"><span class="k">Network API</span><span class="mcc-mono">127.0.0.1:9993</span></div>
+                <div class="mcc-svc-detail-hint">The token is read only when you click Unlock token.</div>
+                <div class="mcc-svc-detail-actions">
+                  <button class="mcc-btn mcc-btn-primary" type="button">Unlock token</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Network</div>
+                <div class="mcc-empty">No network joined.</div>
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Peers</div>
+                <div class="mcc-empty">No peers connected.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+
+      </div>
+    </figure>
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="after">After</b><span>Detail · token ready (masked)</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <div class="mcc-ws-page">
+            <div class="mcc-crumb"><span class="mcc-crumb-link">Services</span><span class="mcc-crumb-sep">/</span><span>ZeroTier</span></div>
+            <div class="mcc-headerbar"><h2>ZeroTier</h2><span class="mcc-pill run">running</span></div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Status</div>
+                <div class="mcc-kv"><span class="k">Node ID</span><span class="mcc-mono">07b0c2eb4c</span></div>
+                <div class="mcc-kv"><span class="k">Version</span><span class="mcc-mono">1.16.2</span></div>
+                <div class="mcc-kv"><span class="k">Daemon</span><span>running</span></div>
+                <div class="mcc-kv"><span class="k">Auto-start</span><span>on</span></div>
+              </div>
+              <div class="changed">
+                <span class="chg-tag">变化</span>
+                <div class="mcc-card">
+                  <div class="mcc-sect" style="margin-top: 0">Access</div>
+                  <div class="mcc-kv"><span class="k">Token</span><span class="mcc-mono">••••••••••••••••••••7c2e</span></div>
+                  <div class="mcc-kv"><span class="k">Source</span><span>memory only</span></div>
+                  <div class="mcc-kv"><span class="k">Network API</span><span class="mcc-mono">127.0.0.1:9993</span></div>
+                  <div class="mcc-svc-detail-hint">Server-masked token; the full value never reaches the browser.</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Network</div>
+                <div class="mcc-empty">No network joined.</div>
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Peers</div>
+                <div class="mcc-empty">No peers connected.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+
+      </div>
+    </figure>
+  </div>
+</section>
+
+<!-- ===================== PAIR 4 ===================== -->
+<section class="pair" id="pair-sudo">
+  <div class="pair-head">
+    <h2>4 · ZeroTier Detail · sudo 密码输入</h2>
+    <p class="change"><b>变化:</b> 点击 <b>Unlock token</b> 后出现 sudo 密码弹窗；弹窗关闭前不运行任何命令，只有点 <b>Unlock</b> 才提交一次。</p>
+  </div>
+  <div class="frames">
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="before">Before</b><span>Detail · token locked</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <div class="mcc-ws-page">
+            <div class="mcc-crumb"><span class="mcc-crumb-link">Services</span><span class="mcc-crumb-sep">/</span><span>ZeroTier</span></div>
+            <div class="mcc-headerbar"><h2>ZeroTier</h2><span class="mcc-pill run">running</span></div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Status</div>
+                <div class="mcc-kv"><span class="k">Node ID</span><span class="mcc-mono">07b0c2eb4c</span></div>
+                <div class="mcc-kv"><span class="k">Version</span><span class="mcc-mono">1.16.2</span></div>
+                <div class="mcc-kv"><span class="k">Daemon</span><span>running</span></div>
+                <div class="mcc-kv"><span class="k">Auto-start</span><span>on</span></div>
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Access</div>
+                <div class="mcc-kv"><span class="k">Token</span><span>locked</span></div>
+                <div class="mcc-kv"><span class="k">Network API</span><span class="mcc-mono">127.0.0.1:9993</span></div>
+                <div class="mcc-svc-detail-hint">The token is read only when you click Unlock token.</div>
+                <div class="mcc-svc-detail-actions">
+                  <button class="mcc-btn mcc-btn-primary" type="button">Unlock token</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Network</div>
+                <div class="mcc-empty">No network joined.</div>
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Peers</div>
+                <div class="mcc-empty">No peers connected.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+
+      </div>
+    </figure>
+    <figure class="frame">
+      <figcaption class="frame-label"><b class="after">After</b><span>Detail · sudo password dialog</span></figcaption>
+      <div class="mcc">
+        <div class="mcc-topbar">
+          <button class="mcc-menu-btn" type="button" aria-label="Menu">☰</button>
+          <div class="mcc-project-section"><span class="mcc-title">ai-critic</span></div>
+          <button class="mcc-profile-btn" type="button" aria-label="Project detail">◫</button>
+        </div>
+        <div class="mcc-content">
+          <div class="mcc-ws-page">
+            <div class="mcc-crumb"><span class="mcc-crumb-link">Services</span><span class="mcc-crumb-sep">/</span><span>ZeroTier</span></div>
+            <div class="mcc-headerbar"><h2>ZeroTier</h2><span class="mcc-pill run">running</span></div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Status</div>
+                <div class="mcc-kv"><span class="k">Node ID</span><span class="mcc-mono">07b0c2eb4c</span></div>
+                <div class="mcc-kv"><span class="k">Version</span><span class="mcc-mono">1.16.2</span></div>
+                <div class="mcc-kv"><span class="k">Daemon</span><span>running</span></div>
+                <div class="mcc-kv"><span class="k">Auto-start</span><span>on</span></div>
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Access</div>
+                <div class="mcc-kv"><span class="k">Token</span><span>locked</span></div>
+                <div class="mcc-kv"><span class="k">Network API</span><span class="mcc-mono">127.0.0.1:9993</span></div>
+                <div class="mcc-svc-detail-hint">The token is read only when you click Unlock token.</div>
+                <div class="mcc-svc-detail-actions">
+                  <button class="mcc-btn mcc-btn-primary" type="button">Unlock token</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="mcc-grid2">
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Network</div>
+                <div class="mcc-empty">No network joined.</div>
+              </div>
+              <div class="mcc-card">
+                <div class="mcc-sect" style="margin-top: 0">Peers</div>
+                <div class="mcc-empty">No peers connected.</div>
+              </div>
+            </div>
+          </div>
+
+            <div class="mcc-modal-backdrop">
+              <div class="changed">
+                <span class="chg-tag">变化</span>
+                <div class="mcc-modal">
+                  <h3 class="mcc-modal-title">Unlock ZeroTier token</h3>
+                  <p class="mcc-modal-desc">ai-critic needs <code>authtoken.secret</code> to read ZeroTier status. Enter your sudo password once; it is used for this request only.</p>
+                  <label class="mcc-modal-label" for="sudo-password">sudo password</label>
+                  <input class="mcc-modal-input" id="sudo-password" type="password" placeholder="Enter sudo password" autocomplete="off" />
+                  <div class="mcc-modal-hint">Never stored, never logged. Nothing runs until you click Unlock.</div>
+                  <div class="mcc-modal-actions">
+                    <button class="mcc-btn" type="button">Cancel</button>
+                    <button class="mcc-btn mcc-btn-primary" type="button">Unlock</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+        </div>
+        <div class="mcc-bottomnav">
+          <button class="mcc-nav-btn" type="button"><span class="ico">⌂</span><span>Home</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">◈</span><span>Agent</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▣</span><span>Terminal</span></button>
+          <button class="mcc-nav-btn active" type="button"><span class="ico">◉</span><span>Services</span></button>
+          <button class="mcc-nav-btn" type="button"><span class="ico">▤</span><span>Files</span></button>
+        </div>
+
+      </div>
+    </figure>
+  </div>
+</section>
+
+</div>
+</body>
+</html>

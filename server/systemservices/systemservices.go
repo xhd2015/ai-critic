@@ -33,6 +33,7 @@ const (
 	OpenClawID  = "sys-openclaw"
 	HostMonID   = "sys-host-monitor"
 	TunnelID    = "sys-tunnel"
+	ZeroTierID  = "sys-zerotier"
 )
 
 // Register adds every system service to m. Registration order is the order the
@@ -87,6 +88,12 @@ func Register(m *services.Manager) error {
 			Description: "Signed-URL WebSocket tunnel for outbound clients; peers register here, this server sends exec",
 			Controller:  tunnelController{},
 		},
+		{
+			ID:          ZeroTierID,
+			Name:        "ZeroTier",
+			Description: "Overlay network for device-to-device IP access; no DNS profile in this phase",
+			Controller:  zeroTierController{},
+		},
 	}
 	for _, entry := range entries {
 		if registered[entry.ID] {
@@ -123,6 +130,9 @@ var (
 	_ services.SystemRestarter         = &cloudFlareProxyController{}
 	_ services.SystemHostProvider      = &cloudFlareProxyController{}
 	_ services.SystemController        = tunnelController{}
+	_ services.SystemController        = zeroTierController{}
+	_ services.SystemLifecycle         = zeroTierController{}
+	_ services.SystemAutoStarter       = zeroTierController{}
 	_ services.SystemLifecycle         = tunnelController{}
 	_ services.SystemRestarter         = tunnelController{}
 	_ services.SystemAutoStarter       = tunnelController{}

@@ -23,11 +23,11 @@ func TestRegisterAddsEverySystemServiceOnce(t *testing.T) {
 	}
 
 	registered := m.SystemServices()
-	if len(registered) != 7 {
-		t.Fatalf("len(SystemServices()) = %d, want 7: %#v", len(registered), registered)
+	if len(registered) != 8 {
+		t.Fatalf("len(SystemServices()) = %d, want 8: %#v", len(registered), registered)
 	}
 
-	want := []string{WSProxyID, HTTPProxyID, CFProxyID, GoModID, OpenClawID, HostMonID, TunnelID}
+	want := []string{WSProxyID, HTTPProxyID, CFProxyID, GoModID, OpenClawID, HostMonID, TunnelID, ZeroTierID}
 	for i, id := range want {
 		if registered[i].ID != id {
 			t.Fatalf("SystemServices()[%d].ID = %q, want %q", i, registered[i].ID, id)
@@ -55,8 +55,8 @@ func TestRegisteredSystemServicesAreListedAsSystem(t *testing.T) {
 		}
 		seen++
 	}
-	if seen != 7 {
-		t.Fatalf("listed %d system services, want 7", seen)
+	if seen != 8 {
+		t.Fatalf("listed %d system services, want 8", seen)
 	}
 }
 
