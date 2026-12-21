@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { useCurrent } from './useCurrent';
+import { subscribePortsStream } from './portsStream';
 import {
     fetchProviders as apiFetchProviders,
     addPort as apiAddPort,
@@ -66,7 +67,6 @@ export function usePortForwards(): UsePortForwardsReturn {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const portsRef = useCurrent(ports);
-    const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // Fetch available providers once on mount
     useEffect(() => {
@@ -75,51 +75,17 @@ export function usePortForwards(): UsePortForwardsReturn {
             .catch(() => { /* ignore provider fetch errors */ });
     }, []);
 
-    // SSE connection for real-time port status updates
-    useEffect(() => {
-        let es: EventSource | null = null;
-        let retryDelay = 1000;
-        let cancelled = false;
-
-        function connect() {
-            if (cancelled) return;
-
-            es = new EventSource('/api/ports/events');
-
-            es.onmessage = (event) => {
-                try {
-                    const data = JSON.parse(event.data) as PortForward[];
-                    setPorts(data);
-                    setError(null);
-                    setLoading(false);
-                    retryDelay = 1000; // reset on success
-                } catch {
-                    // ignore parse errors
-                }
-            };
-
-            es.onerror = () => {
-                es?.close();
-                es = null;
-                if (!cancelled) {
-                    // Exponential backoff reconnect, max 30s
-                    retryTimerRef.current = setTimeout(connect, retryDelay);
-                    retryDelay = Math.min(retryDelay * 2, 30000);
-                    setError('Connection lost, reconnecting…');
-                }
-            };
-        }
-
-        connect();
-
-        return () => {
-            cancelled = true;
-            es?.close();
-            if (retryTimerRef.current) {
-                clearTimeout(retryTimerRef.current);
-            }
-        };
-    }, []);
+    // Ports arrive on the shared stream (see portsStream.ts): one connection for
+    // both port sections instead of two, so a direct HTTP/1.1 client keeps its
+    // connection slots for the page's own requests.
+    useEffect(() => subscribePortsStream(snapshot => {
+        if (!snapshot.forwards) return;
+        // The stream carries the API document; the view model narrows the
+        // status/provider strings the same way the previous SSE parse did.
+        setPorts(snapshot.forwards as unknown as PortForward[]);
+        setError(null);
+        setLoading(false);
+    }), []);
 
     const addPort = async (req: AddPortRequest) => {
         // SSE will push the update; return diagnostics to the form immediately.

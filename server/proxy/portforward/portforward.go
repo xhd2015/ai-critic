@@ -615,6 +615,11 @@ func RegisterAPI(mux *http.ServeMux) {
 	mux.HandleFunc("/api/ports/target-check", handleTargetCheck)
 	mux.HandleFunc("/api/ports/mappings", handleSavedMappings)
 	mux.HandleFunc("/api/ports/events", handlePortEvents)
+	// One stream for both port sections: two permanent EventSource connections
+	// exhausted a third of the browser's six HTTP/1.1 slots per origin and made
+	// the rest of the page queue (invisible over h2, costly on a direct
+	// ZeroTier link at ~160ms RTT).
+	mux.HandleFunc("/api/ports/stream", handleCombinedPortEvents)
 	mux.HandleFunc("/api/ports/providers", handleProviders)
 	mux.HandleFunc("/api/ports/logs", handlePortLogs)
 	mux.HandleFunc("/api/ports/diagnostics", handleDiagnostics)

@@ -55,6 +55,7 @@ import (
 	"github.com/xhd2015/ai-critic/server/github"
 	"github.com/xhd2015/ai-critic/server/gitp2p"
 	servergomod "github.com/xhd2015/ai-critic/server/gomod"
+	"github.com/xhd2015/ai-critic/server/gzipstatic"
 	serverhostmon "github.com/xhd2015/ai-critic/server/hostmon"
 	serverhostsvc "github.com/xhd2015/ai-critic/server/hostservices"
 	"github.com/xhd2015/ai-critic/server/idlestream"
@@ -529,9 +530,12 @@ func Static(mux *http.ServeMux, opts StaticOptions) error {
 		return fmt.Errorf("failed to create assets file system: %v", err)
 	}
 
-	// Serve React assets from /assets/ path with proper MIME types
-
-	// Serve index.css and index.js from assets with pattern matching
+	// Serve React assets from /assets/ path with proper MIME types.
+	//
+	// Everything under /assets/ carries a content hash in its filename, so it is
+	// safe to cache forever, and it is the bulk of a page load — on a direct
+	// (non-Cloudflare) connection such as a phone on ZeroTier, gzip takes it from
+	// 2.06 MB to ~505 KB.
 	mux.HandleFunc("/assets/index.css", func(w http.ResponseWriter, r *http.Request) {
 		serveAssetWithPattern(w, r, assetsFileSystem, "index.css", "index-", ".css", "text/css")
 	})
@@ -539,11 +543,17 @@ func Static(mux *http.ServeMux, opts StaticOptions) error {
 		serveAssetWithPattern(w, r, assetsFileSystem, "index.js", "index-", ".js", "application/javascript")
 	})
 
-	mux.Handle("/assets/", http.StripPrefix("/assets/", &mimeTypeHandler{http.FileServer(http.FS(assetsFileSystem))}))
+	mux.Handle("/assets/", gzipstatic.Immutable(gzipstatic.Handler(
+		http.StripPrefix("/assets/", &mimeTypeHandler{http.FileServer(http.FS(assetsFileSystem))}),
+	)))
 	// Serve React static files from root
-	mux.Handle("/ai-critic.svg", &mimeTypeHandler{http.FileServer(http.FS(reactFileSystem))})
+	mux.Handle("/ai-critic.svg", gzipstatic.Immutable(gzipstatic.Handler(
+		&mimeTypeHandler{http.FileServer(http.FS(reactFileSystem))},
+	)))
 	// Serve PWA manifest.json
-	mux.Handle("/manifest.json", &mimeTypeHandler{http.FileServer(http.FS(reactFileSystem))})
+	mux.Handle("/manifest.json", gzipstatic.Handler(
+		&mimeTypeHandler{http.FileServer(http.FS(reactFileSystem))},
+	))
 
 	// Serve the main HTML page
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
