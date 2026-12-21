@@ -29,7 +29,7 @@ export { AddFromFilesystemView } from './mcc/home/AddFromFilesystemView';
 export { TerminalView } from './mcc/terminal/TerminalView';
 export { TerminalPage } from './mcc/terminal/TerminalPage';
 export { AgentLayout, AgentPickerRoute, AgentEditorRoute, SessionListRoute, AgentChatRoute, AgentSettingsRoute, AgentCodexWebRoute, AgentCodexSettingsRoute } from './mcc/agent';
-export { PortsLayout, WSProxyPage, HTTPProxyPage, TunnelPage, ZeroTierPage, PortListRoute, CloudflareDiagnosticsRoute, PortDiagnoseRoute } from './mcc';
+export { PortsLayout, WSProxyPage, HTTPProxyPage, TunnelPage, ZeroTierPage, ZeroTierJumpPage, PortListRoute, CloudflareDiagnosticsRoute, PortDiagnoseRoute } from './mcc';
 export { FilesLayout, FilesTabLayout, CheckpointListRoute, CreateCheckpointRoute, CheckpointDetailRoute, FileBrowserRoute, FileContentRoute, GitCommitRoute, ActionsRoute } from './mcc/files';
 export { ExperimentalView } from './mcc/home/experimental/ExperimentalView';
 export { FeatureListView } from './mcc/home/experimental/FeatureListView';

@@ -105,6 +105,7 @@ import (
 	"github.com/xhd2015/ai-critic/server/usage"
 	"github.com/xhd2015/ai-critic/server/wrkprojects"
 	"github.com/xhd2015/ai-critic/server/zerotier"
+	zerotierjump "github.com/xhd2015/ai-critic/server/zerotier/jump"
 	"github.com/xhd2015/kool/pkgs/web"
 	"github.com/xhd2015/wrk/wrkcli/wrkserver"
 )
@@ -773,11 +774,17 @@ func RegisterAPI(mux *http.ServeMux) error {
 	// network join/leave and password-gated daemon lifecycle.
 	zerotier.RegisterAPI(mux)
 
+	// ZeroTier Jump API: iPhone DoT DNS + SNI proxy config, profiles, CA and
+	// diagnostics. It is a separate in-process system service.
+	zerotierjump.RegisterAPI(mux)
+
 	// System services: the server's own in-process subsystems, listed next to
 	// user services in the GUI and the CLI.
 	if err := systemservices.Register(services.GetDefaultManager()); err != nil {
 		return fmt.Errorf("register system services: %w", err)
 	}
+
+	go zerotierjump.DefaultManager().BootAutoStart()
 
 	// Event bus: main-mux WebSocket subscribe (publish is loopback-only HTTP)
 	eventbus.RegisterDefault(mux)

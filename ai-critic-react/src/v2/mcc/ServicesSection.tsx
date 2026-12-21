@@ -344,7 +344,9 @@ export function ServicesSection({ availableProviders }: ServicesSectionProps) {
                                         ? () => openServicePage('tunnel')
                                         : service.id === 'sys-zerotier'
                                             ? () => openServicePage('zerotier')
-                                            : undefined}
+                                            : service.id === 'sys-zerotier-jump'
+                                                ? () => openServicePage('zerotier-jump')
+                                                : undefined}
                             onStart={() => service.id === 'sys-zerotier' ? openZeroTierSudo('start') : handleAction(() => startService(service.id))}
                             onStop={() => service.id === 'sys-zerotier' ? openZeroTierSudo('stop') : handleAction(() => stopService(service.id))}
                             onRestart={() => service.id === 'sys-zerotier' ? openZeroTierSudo('restart') : handleAction(() => restartService(service.id))}

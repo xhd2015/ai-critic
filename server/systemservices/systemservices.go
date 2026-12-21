@@ -26,14 +26,15 @@ import (
 // Stable ids: the CLI and the GUI address system services by them. The sys-
 // prefix keeps them clear of the generated svc- ids.
 const (
-	WSProxyID   = "sys-ws-proxy"
-	HTTPProxyID = "sys-http-proxy"
-	CFProxyID   = "sys-cloudflare-proxy"
-	GoModID     = "sys-go-mod-proxy"
-	OpenClawID  = "sys-openclaw"
-	HostMonID   = "sys-host-monitor"
-	TunnelID    = "sys-tunnel"
-	ZeroTierID  = "sys-zerotier"
+	WSProxyID      = "sys-ws-proxy"
+	HTTPProxyID    = "sys-http-proxy"
+	CFProxyID      = "sys-cloudflare-proxy"
+	GoModID        = "sys-go-mod-proxy"
+	OpenClawID     = "sys-openclaw"
+	HostMonID      = "sys-host-monitor"
+	TunnelID       = "sys-tunnel"
+	ZeroTierID     = "sys-zerotier"
+	ZeroTierJumpID = "sys-zerotier-jump"
 )
 
 // Register adds every system service to m. Registration order is the order the
@@ -94,6 +95,12 @@ func Register(m *services.Manager) error {
 			Description: "Overlay network for device-to-device IP access; no DNS profile in this phase",
 			Controller:  zeroTierController{},
 		},
+		{
+			ID:          ZeroTierJumpID,
+			Name:        "ZeroTier Jump",
+			Description: "DoT DNS + SNI TLS proxy for iPhone; generates the CA + mobileconfig profile",
+			Controller:  zeroTierJumpController{},
+		},
 	}
 	for _, entry := range entries {
 		if registered[entry.ID] {
@@ -131,6 +138,7 @@ var (
 	_ services.SystemHostProvider      = &cloudFlareProxyController{}
 	_ services.SystemController        = tunnelController{}
 	_ services.SystemController        = zeroTierController{}
+	_ services.SystemController        = zeroTierJumpController{}
 	_ services.SystemLifecycle         = zeroTierController{}
 	_ services.SystemAutoStarter       = zeroTierController{}
 	_ services.SystemLifecycle         = tunnelController{}

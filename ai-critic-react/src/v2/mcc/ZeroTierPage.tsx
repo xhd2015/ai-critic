@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
     fetchZeroTierStatus,
     joinZeroTierNetwork,
@@ -26,6 +27,7 @@ function firstIP(networks: ZeroTierNetwork[] | undefined): string {
 
 /** ZeroTierPage is the detail view for the ZeroTier system service. */
 export function ZeroTierPage() {
+    const navigate = useNavigate();
     const [status, setStatus] = useState<ZeroTierStatus | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [networkID, setNetworkID] = useState('');
@@ -240,6 +242,14 @@ export function ZeroTierPage() {
                                 </table>
                             )}
                             <div className="mcc-svc-detail-hint">RELAY means TCP fallback; throughput is lower but connectivity still works.</div>
+                        </div>
+                    </div>
+
+                    <div className="mcc-card" style={{ marginBottom: 12 }}>
+                        <div className="mcc-sect" style={{ marginTop: 0 }}>iPhone DNS &amp; Proxy</div>
+                        <div className="mcc-svc-detail-hint">Run ZeroTier Jump to resolve and proxy the listed zones for the iPhone (DoT + SNI).</div>
+                        <div className="mcc-svc-detail-actions">
+                            <button className="mcc-btn mcc-btn-primary" type="button" onClick={() => navigate('../zerotier-jump')}>Open ZeroTier Jump</button>
                         </div>
                     </div>
 

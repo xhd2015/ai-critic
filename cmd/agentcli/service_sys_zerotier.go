@@ -31,6 +31,10 @@ Subcommands:
 
   leave <network-id>
       Leave a joined network.
+
+  jump <status|zones|profile|ca|doctor|start|stop|restart> [...]
+      Manage ZeroTier Jump (iPhone DoT DNS + SNI proxy). Run
+      'service --sys zerotier jump --help' for details.
 `
 
 const serviceSysZeroTierStatusHelp = `Usage: remote-agent service --sys zerotier status [--json]
@@ -65,6 +69,8 @@ func runServiceSysZeroTier(resolve func() (*client.Client, error), args []string
 		return runZeroTierJoin(resolve, args[1:])
 	case "leave":
 		return runZeroTierLeave(resolve, args[1:])
+	case "jump":
+		return runServiceSysZeroTierJump(resolve, args[1:])
 	case "-h", "--help":
 		fmt.Print(serviceSysZeroTierHelp)
 		return nil
