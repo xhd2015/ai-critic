@@ -1,0 +1,738 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ai-critic · Terminal default + dedicated Cmd tab — before / after</title>
+<style>
+  :root {
+    --page: #0a111d;
+    --panel: #111a29;
+    --line: #243247;
+    --text: #e6eefb;
+    --muted: #91a3bb;
+    --accent: #60a5fa;
+    --amber: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--page);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input { font: inherit; }
+  .page { max-width: 1100px; margin: 0 auto; padding: 26px 12px 64px; }
+  .eyebrow { margin: 0 0 8px; color: var(--accent); font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+  h1 { margin: 0 0 10px; font-size: clamp(24px, 5vw, 36px); line-height: 1.12; letter-spacing: -.02em; }
+  .lede { margin: 0; max-width: 760px; color: var(--muted); font-size: 14px; line-height: 1.6; }
+  .source-map {
+    display: grid; gap: 8px; margin: 20px 0 0; padding: 12px;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+    font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .source-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+  .source-tag { padding: 3px 7px; border: 1px solid #334866; border-radius: 6px; color: #c7d5e8; white-space: nowrap; }
+  .source-arrow { color: #5f7694; }
+  .source-target { padding: 3px 7px; border-radius: 6px; background: rgba(96,165,250,.14); color: #93c5fd; white-space: nowrap; }
+  .pair { margin-top: 34px; padding-top: 24px; border-top: 1px solid var(--line); }
+  .pair-head { max-width: 820px; margin: 0 auto 16px; }
+  .pair-kicker { margin: 0 0 5px; color: #7f95b1; font-size: 11px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; }
+  .pair-head h2 { margin: 0 0 6px; font-size: 19px; line-height: 1.25; letter-spacing: -.01em; }
+  .pair-head p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+  .pair-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; justify-items: center; }
+  @media (min-width: 880px) {
+    .pair-grid { grid-template-columns: repeat(2, minmax(0, 390px)); justify-content: center; column-gap: 28px; }
+  }
+  .shot { width: 100%; max-width: 390px; min-width: 0; }
+  .shot-label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 0 4px 7px; }
+  .shot-label strong { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
+  .shot-label span { color: #7f95b1; font-size: 11px; }
+  .shot.before .shot-label strong { color: #94a3b8; }
+  .shot.after .shot-label strong { color: #93c5fd; }
+  .phone {
+    width: 100%; max-width: 390px; height: 760px; margin: 0 auto;
+    display: flex; flex-direction: column; overflow: hidden;
+    background: #0f172a; border: 1px solid #2b3b54; border-radius: 26px;
+    box-shadow: 0 18px 54px rgba(0,0,0,.36);
+  }
+
+  /* Real ai-critic shell */
+  .topbar {
+    flex: none; display: flex; align-items: center; gap: 10px; min-width: 0;
+    padding: 10px 12px; background: #1e293b; border-bottom: 1px solid #334155;
+  }
+  .icon-btn {
+    flex: none; width: 34px; height: 34px; display: grid; place-items: center;
+    padding: 0; border: 0; border-radius: 8px; background: transparent; color: #94a3b8;
+  }
+  .icon-btn svg { width: 20px; height: 20px; }
+  .project-pill {
+    flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 6px 10px; border: 1px solid rgba(148,163,184,.2); border-radius: 6px;
+    background: rgba(148,163,184,.08);
+  }
+  .project-name { overflow: hidden; color: #f1f5f9; font-size: 15px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+  .project-chevron { flex: none; color: #94a3b8; font-size: 11px; }
+  .main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .bottomnav {
+    flex: none; display: flex; padding: 6px 0 8px;
+    background: #1e293b; border-top: 1px solid #334155;
+  }
+  .navbtn {
+    flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 4px;
+    padding: 6px 2px; border: 0; background: transparent; color: #64748b; font-size: 11px;
+  }
+  .navbtn svg { width: 20px; height: 20px; }
+  .navbtn span { line-height: 1.1; white-space: nowrap; }
+  .navbtn.active { color: #60a5fa; }
+
+  /* Review marker: exactly the changed pane */
+  .region-wrap { flex: 1; min-height: 0; display: flex; padding: 7px 8px 5px; }
+  .region {
+    position: relative; flex: 1; min-width: 0; min-height: 0;
+    display: flex; flex-direction: column; overflow: hidden; border-radius: 14px; background: #0f172a;
+  }
+  .region::after {
+    content: ""; position: absolute; inset: 0; z-index: 30; pointer-events: none;
+    border: 2px dashed var(--amber); border-radius: 14px;
+  }
+
+  /* Terminal pane (before) */
+  .term-ui { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #0f172a; }
+  .tm-head {
+    flex: none; display: flex; align-items: center; gap: 6px; min-width: 0;
+    padding: 7px 8px; background: #1e293b; border-bottom: 1px solid #334155;
+  }
+  .tm-tabs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden; }
+  .tm-tab {
+    display: inline-flex; align-items: center; gap: 5px; min-width: 0;
+    padding: 5px 8px; border-radius: 6px; background: #334155; color: #f1f5f9;
+    font-size: 12px; white-space: nowrap;
+  }
+  .tm-tab.is-on { background: #475569; color: #fff; }
+  .tm-tab .x { color: #94a3b8; font-size: 13px; line-height: 1; }
+  .tm-add {
+    flex: none; width: 26px; height: 26px; display: grid; place-items: center;
+    border: 1px dashed #475569; border-radius: 6px; color: #94a3b8; font-size: 15px;
+  }
+  .tm-status {
+    flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px;
+    border-radius: 4px; font-size: 10px; white-space: nowrap;
+  }
+  .tm-status.ok { color: #22c55e; background: rgba(34,197,94,.15); }
+  .tm-status.bad { color: #ef4444; background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.3); }
+  .tm-status .dot { font-size: 9px; line-height: 1; }
+  .tm-zen {
+    flex: none; margin-left: 1px; padding: 3px 6px; border: 1px solid #475569; border-radius: 4px;
+    color: #94a3b8; font-size: 10px; white-space: nowrap;
+  }
+  .mode-btn {
+    flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px;
+    border: 1px solid rgba(96,165,250,.55); border-radius: 6px; background: rgba(96,165,250,.12);
+    color: #93c5fd; font-size: 11px; font-weight: 600; white-space: nowrap;
+  }
+  .mode-btn svg { width: 11px; height: 11px; }
+  .mode-btn.is-raw { border-color: #475569; background: transparent; color: #94a3b8; font-weight: 500; }
+  .xterm {
+    flex: 1; min-height: 0; margin: 0; padding: 9px 10px; overflow: hidden;
+    background: #000; color: #c9d8eb; white-space: pre-wrap; overflow-wrap: anywhere;
+    font: 11.5px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .xterm .dim { color: #74859b; }
+  .xterm .green { color: #86efac; }
+  .xterm .cyan { color: #7dd3fc; }
+  .xterm .bad { color: #fca5a5; }
+  .cursor { display: inline-block; width: 6px; height: 13px; margin-left: 1px; vertical-align: -2px; background: #e2e8f0; }
+  .shortcuts {
+    flex: none; display: flex; gap: 4px; padding: 7px 8px; overflow: hidden;
+    background: #1e293b; border-top: 1px solid #334155;
+  }
+  .key {
+    flex: none; padding: 4px 6px; border: 1px solid #475569; border-radius: 4px;
+    background: #334155; color: #94a3b8;
+    font: 10px/1.25 "Monaco", "Menlo", ui-monospace, monospace; white-space: nowrap;
+  }
+
+  /* Cmd pane (after) */
+  .cmd-ui { flex: 1; min-height: 0; display: flex; flex-direction: column; background: #0f172a; }
+  .cmd-head {
+    flex: none; display: flex; align-items: center; gap: 6px;
+    padding: 7px 8px; background: #1e293b; border-bottom: 1px solid #334155;
+  }
+  .cmd-tab { padding: 5px 8px; border-radius: 6px; background: #334155; color: #f1f5f9; font-size: 12px; }
+  .cmd-raw {
+    flex: none; padding: 4px 8px; border: 1px solid #475569; border-radius: 6px;
+    color: #94a3b8; font-size: 10px; white-space: nowrap;
+  }
+  .cmd-stream {
+    flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 7px;
+    padding: 7px 8px 8px; overflow: hidden;
+  }
+  .cmd-tools { display: flex; justify-content: flex-end; }
+  .cmd-clear {
+    display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px;
+    border: 1px solid #334155; border-radius: 6px; background: transparent;
+    color: #94a3b8; font-size: 10px;
+  }
+  .cmd-clear svg { width: 11px; height: 11px; }
+  .cmd-run {
+    flex: none; min-width: 0; overflow: hidden;
+    border: 1px solid #2b3a54; border-radius: 9px; background: #141d2e;
+  }
+  .cmd-runhead { display: flex; flex-direction: column; gap: 5px; padding: 7px 8px; min-width: 0; }
+  .cmd-runmain { display: flex; align-items: flex-start; gap: 7px; min-width: 0; }
+  .cmd-num {
+    flex: none; width: 20px; height: 20px; display: grid; place-items: center;
+    border: 2px solid #8a9bb2; border-radius: 50%; color: #8a9bb2;
+    font: 10px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .cmd-num.ok { border-color: #73d13d; color: #73d13d; }
+  .cmd-num.running {
+    position: relative; border-color: transparent; color: #4096ff;
+  }
+  .cmd-num.running::before {
+    content: ""; position: absolute; inset: -2px; border: 2px solid transparent;
+    border-top-color: currentColor; border-radius: 50%; animation: spin .85s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .cmd-num.running::before { animation: none; } }
+  .cmd-prompt { flex: none; color: #8d9db3; font: 12px/20px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .cmd-cmd {
+    flex: 1; min-width: 0; color: #e6eefb; overflow-wrap: anywhere;
+    font: 12px/20px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .cmd-actions { flex: none; display: inline-flex; align-items: center; gap: 7px; padding-top: 2px; color: #7d8ca3; }
+  .cmd-actions svg { width: 13px; height: 13px; }
+  .cmd-meta {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    min-height: 20px; padding-left: 27px; color: #93a4bd; font-size: 10px;
+  }
+  .cmd-meta .ok { color: #73d13d; font-weight: 600; }
+  .cmd-meta .run { color: #69b1ff; font-weight: 600; }
+  .cmd-wrap { display: inline-flex; align-items: center; gap: 4px; color: #93a4bd; font-size: 10px; }
+  .cmd-wrap input { width: 13px; height: 13px; margin: 0; accent-color: #1677ff; }
+  .cmd-log {
+    margin: 0 8px 8px; padding: 7px 8px; max-height: 118px; overflow: hidden;
+    border-top: 1px solid #263247; color: #c7d5e8; white-space: pre-wrap; overflow-wrap: anywhere;
+    font: 10.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .cmd-log .green { color: #86efac; }
+  .cmd-log .dim { color: #74859b; }
+  .cmd-log .bad { color: #fca5a5; }
+  .mini-stop {
+    padding: 2px 7px; border: 1px solid rgba(239,68,68,.4); border-radius: 5px;
+    background: rgba(239,68,68,.1); color: #fca5a5; font-size: 10px;
+  }
+  .cmd-composer {
+    position: relative; flex: none; padding: 6px 9px calc(8px + env(safe-area-inset-bottom));
+    border-top: 1px solid #263247; background: #111a29;
+  }
+  .cmd-cwd {
+    display: flex; align-items: flex-start; gap: 5px; margin-bottom: 5px;
+    color: #8fb0ff; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow-wrap: anywhere;
+  }
+  .cmd-cwd svg { flex: none; width: 12px; height: 12px; margin-top: 2px; }
+  .cmd-bar { display: flex; align-items: center; gap: 5px; }
+  .cmd-field {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px;
+    min-height: 36px; padding: 4px 8px 4px 9px; border: 1px solid #4096ff; border-radius: 8px;
+    background: #0d1522;
+  }
+  .cmd-field .dollar { flex: none; color: #60a5fa; font: 15px/22px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .cmd-field .typed { color: #e6eefb; font: 15px/22px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .cmd-field .caret { width: 1px; height: 18px; background: #8fb0ff; }
+  .cmd-field .placeholder { color: #5f7088; font: 14px/22px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .cmd-runbtn {
+    flex: none; height: 36px; display: inline-flex; align-items: center; gap: 4px;
+    padding: 0 11px; border: 0; border-radius: 8px; background: #1677ff;
+    color: #fff; font-size: 12px; font-weight: 600; white-space: nowrap;
+  }
+  .cmd-runbtn.off { background: #223047; color: #7c8da6; }
+  .cmd-runbtn svg { width: 11px; height: 11px; }
+  .cmd-suggest {
+    position: absolute; left: 9px; right: 9px; bottom: 100%; z-index: 5;
+    overflow: hidden; border: 1px solid #2b3a54; border-bottom: 0; border-radius: 9px 9px 0 0;
+    background: #19212c; box-shadow: 0 -8px 24px rgba(0,0,0,.35);
+  }
+  .cmd-suggest-count {
+    padding: 4px 9px; border-bottom: 1px solid #263247; color: #7f95b1;
+    font-size: 9px; text-align: right; font-variant-numeric: tabular-nums;
+  }
+  .cmd-suggest-row {
+    display: flex; align-items: center; gap: 7px; width: 100%; min-height: 31px;
+    padding: 6px 9px; border: 0; background: transparent; color: #dbe6f5; text-align: left;
+    font: 11px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .cmd-suggest-row.is-picked { background: #1c2c44; }
+  .cmd-suggest-row em { color: #69b1ff; font-style: normal; font-weight: 700; }
+  .cmd-suggest-row .meta { margin-left: auto; color: #7d8ca3; font-size: 9.5px; white-space: nowrap; }
+  .cmd-suggest-row svg { flex: none; width: 12px; height: 12px; color: #7f95b1; }
+
+  .change {
+    display: flex; gap: 8px; margin: 14px 0 0; padding: 10px 12px;
+    border-left: 3px solid var(--amber); border-radius: 0 8px 8px 0; background: rgba(251,191,36,.07);
+    color: #d8c48b; font-size: 12.5px; line-height: 1.55;
+  }
+  .change b { color: #fcd34d; white-space: nowrap; }
+  .url-note {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px;
+    margin: 8px 2px 0; padding: 6px 8px; border: 1px solid #26364d; border-radius: 7px;
+    background: #0e1726; color: #91a3bb; font-size: 10.5px; line-height: 1.35;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .url-note .dot { color: #5f7694; font-weight: 700; letter-spacing: .04em; }
+  .url-note .path { color: #c7d5e8; overflow-wrap: anywhere; }
+  .url-note .refresh { margin-left: auto; white-space: nowrap; }
+  .url-note .refresh.ok { color: #73d13d; }
+  .url-note .refresh.warn { color: #fbbf24; }
+  .capture-note { margin: 16px auto 0; max-width: 880px; color: #6f849f; font-size: 11.5px; line-height: 1.5; text-align: center; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 20c.6-4 3-6 7-6s6.4 2 7 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 10.5 12 4l8.5 6.5V20h-6v-5.5h-5V20h-6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-agent" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3v4M8.5 12h.01M15.5 12h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m7 9 3 3-3 3M12.5 15H17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-services" viewBox="0 0 24 24"><path d="M7 4v5M17 4v5M5 9h14v3a7 7 0 0 1-14 0zM12 19v2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-files" viewBox="0 0 24 24"><path d="M3.5 7.5V19h17V8H12l-2-2.5H4.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7V19h17V8.2H12l-1.8-2H4.2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+    <symbol id="i-enter" viewBox="0 0 24 24"><path d="M20 5v7a3 3 0 0 1-3 3H6M6 15l4-4M6 15l4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M9 7V5h6v2M7 7l1 12h8l1-12M10 10.5v5M14 10.5v5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </defs>
+</svg>
+
+<main class="page">
+  <header>
+    <p class="eyebrow">UI mockup · ai-critic × eluc</p>
+    <h1>Terminal 仍是默认，Cmd 是独立 tab</h1>
+    <p class="lede">手机优先（390px 起，宽屏并排）。默认仍打开现有 Terminal；Terminal 头部新增一个独立的 <b>Cmd</b> 按钮，切到只渲染 Cmd 的专用 tab，并把选择写入 URL（<b>?tab=cmd</b>）。Cmd 模式内和 Terminal 一样支持多 tab：<b>+</b> 新增、<b>×</b> 关闭；刷新、分享或 Back 回来都保持在 Cmd，不退回默认 Terminal。</p>
+    <div class="source-map" aria-label="SSOT ownership">
+      <div class="source-row"><span class="source-tag">eluc-react</span><span class="source-arrow">+</span><span class="source-tag">ai-critic-react</span><span class="source-arrow">→</span><span class="source-target">@xhd2015/dot-pkgs-react-cmd</span><span class="source-arrow">· one frontend</span></div>
+      <div class="source-row"><span class="source-tag">eluc/server</span><span class="source-arrow">+</span><span class="source-tag">ai-critic/server</span><span class="source-arrow">→</span><span class="source-target">dot-pkgs/go-pkgs/sessioncmd</span><span class="source-arrow">· one engine</span></div>
+    </div>
+  </header>
+
+  <section class="pair" aria-labelledby="pair1-title">
+    <div class="pair-head">
+      <p class="pair-kicker">Pair 1 · 默认入口</p>
+      <h2 id="pair1-title">默认仍是 Terminal，只新增一个独立的 Cmd 按钮</h2>
+      <p>Terminal 仍是打开底部 Terminal tab 时的默认视图；Cmd 不混进 terminal tabs，也不替换 xterm。唯一的界面变化是 Terminal 头部右侧多了一个独立的 Cmd 入口。</p>
+    </div>
+
+    <div class="pair-grid">
+      <figure class="shot before" style="margin:0">
+        <figcaption class="shot-label"><strong>Before</strong><span>ai-critic · Terminal tab</span></figcaption>
+        <div class="phone" role="img" aria-label="Before: ai-critic Terminal tab showing a raw xterm session with shortcut keys">
+          <div class="topbar">
+            <span class="icon-btn" aria-hidden="true"><svg><use href="#i-menu"/></svg></span>
+            <div class="project-pill"><span class="project-name">ai-critic</span><span class="project-chevron">▾</span></div>
+            <span class="icon-btn" aria-hidden="true"><svg><use href="#i-user"/></svg></span>
+          </div>
+          <div class="main">
+            <div class="region-wrap">
+              <div class="region">
+                <div class="term-ui">
+                  <div class="tm-head">
+                    <div class="tm-tabs">
+                      <span class="tm-tab"><span>Terminal 1</span><span class="x">×</span></span>
+                      <span class="tm-add">+</span>
+                    </div>
+                    <span class="tm-status ok"><span class="dot">●</span><span>Connected</span></span>
+                    <span class="tm-zen">Zen</span>
+                  </div>
+                  <pre class="xterm"><span class="dim">Last login: Sun Dec 21 19:42:10 on ttys001</span>
+<span class="cyan">$</span> git status
+On branch master
+Your branch is up to date with 'origin/master'.
+
+nothing to commit, working tree clean
+<span class="cyan">$</span> npm run dev
+
+&gt; ai-critic-react@0.0.0 dev
+&gt; vite
+
+  <span class="green">VITE v7.2.4</span>  ready in 312 ms
+
+  ➜  Local:   http://localhost:5173/
+  ➜  Network: use --host to expose
+
+<span class="cyan">$</span> <span class="cursor"></span></pre>
+                  <div class="shortcuts">
+                    <span class="key">Tab</span><span class="key">←</span><span class="key">→</span><span class="key">↑</span><span class="key">↓</span><span class="key">Ctrl</span><span class="key">Esc</span><span class="key">^C</span><span class="key">^A</span><span class="key">^R</span><span class="key">^L</span><span class="key">Paste</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <nav class="bottomnav" aria-label="Bottom navigation">
+            <span class="navbtn"><svg><use href="#i-home"/></svg><span>Home</span></span>
+            <span class="navbtn"><svg><use href="#i-agent"/></svg><span>Agent</span></span>
+            <span class="navbtn active"><svg><use href="#i-terminal"/></svg><span>Terminal</span></span>
+            <span class="navbtn"><svg><use href="#i-services"/></svg><span>Services</span></span>
+            <span class="navbtn"><svg><use href="#i-files"/></svg><span>Files</span></span>
+          </nav>
+        </div>
+        <div class="url-note"><span class="dot">URL</span><span class="path">/project/ai-critic/terminal</span><span class="refresh">缺省 → Terminal</span></div>
+      </figure>
+
+      <figure class="shot after" style="margin:0">
+        <figcaption class="shot-label"><strong>After</strong><span>默认仍是 Terminal · 新增 Cmd 入口</span></figcaption>
+        <div class="phone" role="img" aria-label="After: ai-critic Terminal tab remains the default, with a separate Cmd button in the header">
+          <div class="topbar">
+            <span class="icon-btn" aria-hidden="true"><svg><use href="#i-menu"/></svg></span>
+            <div class="project-pill"><span class="project-name">ai-critic</span><span class="project-chevron">▾</span></div>
+            <span class="icon-btn" aria-hidden="true"><svg><use href="#i-user"/></svg></span>
+          </div>
+          <div class="main">
+            <div class="region-wrap">
+              <div class="region">
+                <div class="term-ui">
+                  <div class="tm-head">
+                    <div class="tm-tabs">
+                      <span class="tm-tab"><span>Terminal 1</span><span class="x">×</span></span>
+                      <span class="tm-add">+</span>
+                    </div>
+                    <span class="tm-status ok"><span class="dot">●</span><span>Connected</span></span>
+                    <span class="tm-zen">Zen</span>
+                    <span class="mode-btn"><svg><use href="#i-terminal"/></svg>Cmd</span>
+                  </div>
+                  <pre class="xterm"><span class="dim">Last login: Sun Dec 21 19:42:10 on ttys001</span>
+<span class="cyan">$</span> git status
+On branch master
+Your branch is up to date with 'origin/master'.
+
+nothing to commit, working tree clean
+<span class="cyan">$</span> npm run dev
+
+&gt; ai-critic-react@0.0.0 dev
+&gt; vite
+
+  <span class="green">VITE v7.2.4</span>  ready in 312 ms
+
+  ➜  Local:   http://localhost:5173/
+  ➜  Network: use --host to expose
+
+<span class="cyan">$</span> <span class="cursor"></span></pre>
+                  <div class="shortcuts">
+                    <span class="key">Tab</span><span class="key">←</span><span class="key">→</span><span class="key">↑</span><span class="key">↓</span><span class="key">Ctrl</span><span class="key">Esc</span><span class="key">^C</span><span class="key">^A</span><span class="key">^R</span><span class="key">^L</span><span class="key">Paste</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <nav class="bottomnav" aria-label="Bottom navigation">
+            <span class="navbtn"><svg><use href="#i-home"/></svg><span>Home</span></span>
+            <span class="navbtn"><svg><use href="#i-agent"/></svg><span>Agent</span></span>
+            <span class="navbtn active"><svg><use href="#i-terminal"/></svg><span>Terminal</span></span>
+            <span class="navbtn"><svg><use href="#i-services"/></svg><span>Services</span></span>
+            <span class="navbtn"><svg><use href="#i-files"/></svg><span>Files</span></span>
+          </nav>
+        </div>
+        <div class="url-note"><span class="dot">URL</span><span class="path">/project/ai-critic/terminal</span><span class="refresh">缺省 → Terminal</span></div>
+      </figure>
+    </div>
+    <p class="change"><b>变化:</b><span>默认视图仍是裸 xterm 的 Terminal；只在头部右侧新增一个独立的 <b>Cmd</b> 按钮，terminal tabs、Connected 状态与快捷键条都不变。</span></p>
+  </section>
+
+  <section class="pair" aria-labelledby="pair2-title">
+    <div class="pair-head">
+      <p class="pair-kicker">Pair 2 · 切换到专用 Cmd tab</p>
+      <h2 id="pair2-title">点 Cmd 后进入专用 tab，并写入 ?tab=cmd</h2>
+      <p>Cmd 不是终端里的一个 pane，也不是 terminal tabs 里的一项：切过去后，terminal tabs、连接状态、快捷键条全部退出，整个内容区只渲染 Cmd 自己的多 tab 工作区（+ 新增、× 关闭）。地址从 /terminal 变为 /terminal?tab=cmd。</p>
+    </div>
+
+    <div class="pair-grid">
+      <figure class="shot before" style="margin:0">
+        <figcaption class="shot-label"><strong>Before</strong><span>Terminal · Cmd button in header</span></figcaption>
+        <div class="phone" role="img" aria-label="Before: Terminal default view with a separate Cmd button">
+          <div class="topbar">
+            <span class="icon-btn" aria-hidden="true"><svg><use href="#i-menu"/></svg></span>
+            <div class="project-pill"><span class="project-name">ai-critic</span><span class="project-chevron">▾</span></div>
+            <span class="icon-btn" aria-hidden="true"><svg><use href="#i-user"/></svg></span>
+          </div>
+          <div class="main">
+            <div class="region-wrap">
+              <div class="region">
+                <div class="term-ui">
+                  <div class="tm-head">
+                    <div class="tm-tabs">
+                      <span class="tm-tab"><span>Terminal 1</span><span class="x">×</span></span>
+                      <span class="tm-add">+</span>
+                    </div>
+                    <span class="tm-status ok"><span class="dot">●</span><span>Connected</span></span>
+                    <span class="tm-zen">Zen</span>
+                    <span class="mode-btn"><svg><use href="#i-terminal"/></svg>Cmd</span>
+                  </div>
+                  <pre class="xterm"><span class="dim">Last login: Sun Dec 21 19:42:10 on ttys001</span>
+<span class="cyan">$</span> git status
+On branch master
+Your branch is up to date with 'origin/master'.
+
+nothing to commit, working tree clean
+<span class="cyan">$</span> npm run dev
+
+&gt; ai-critic-react@0.0.0 dev
+&gt; vite
+
+  <span class="green">VITE v7.2.4</span>  ready in 312 ms
+
+  ➜  Local:   http://localhost:5173/
+  ➜  Network: use --host to expose
+
+<span class="cyan">$</span> <span class="cursor"></span></pre>
+                  <div class="shortcuts">
+                    <span class="key">Tab</span><span class="key">←</span><span class="key">→</span><span class="key">↑</span><span class="key">↓</span><span class="key">Ctrl</span><span class="key">Esc</span><span class="key">^C</span><span class="key">^A</span><span class="key">^R</span><span class="key">^L</span><span class="key">Paste</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <nav class="bottomnav" aria-label="Bottom navigation">
+            <span class="navbtn"><svg><use href="#i-home"/></svg><span>Home</span></span>
+            <span class="navbtn"><svg><use href="#i-agent"/></svg><span>Agent</span></span>
+            <span class="navbtn active"><svg><use href="#i-terminal"/></svg><span>Terminal</span></span>
+            <span class="navbtn"><svg><use href="#i-services"/></svg><span>Services</span></span>
+            <span class="navbtn"><svg><use href="#i-files"/></svg><span>Files</span></span>
+          </nav>
+        </div>
+        <div class="url-note"><span class="dot">URL</span><span class="path">/project/ai-critic/terminal</span><span class="refresh">当前 tab: Terminal</span></div>
+      </figure>
+
+      <figure class="shot after" style="margin:0">
+        <figcaption class="shot-label"><strong>After</strong><span>dedicated Cmd tabs · URL ?tab=cmd</span></figcaption>
+        <div class="phone" role="img" aria-label="After: dedicated Cmd multi-tab workspace with add and close controls">
+          <div class="topbar">
+            <span class="icon-btn" aria-hidden="true"><svg><use href="#i-menu"/></svg></span>
+            <div class="project-pill"><span class="project-name">ai-critic</span><span class="project-chevron">▾</span></div>
+            <span class="icon-btn" aria-hidden="true"><svg><use href="#i-user"/></svg></span>
+          </div>
+          <div class="main">
+            <div class="region-wrap">
+              <div class="region">
+                <div class="cmd-ui">
+                  <div class="cmd-head">
+                    <div class="tm-tabs">
+                      <span class="tm-tab"><span>Cmd 1</span><span class="x">×</span></span>
+                      <span class="tm-tab is-on"><span>Cmd 2</span><span class="x">×</span></span>
+                      <span class="tm-add">+</span>
+                    </div>
+                    <span class="mode-btn is-raw"><svg><use href="#i-terminal"/></svg>Terminal</span>
+                  </div>
+                  <div class="cmd-stream">
+                    <div class="cmd-tools"><span class="cmd-clear"><svg><use href="#i-trash"/></svg>Clear</span></div>
+
+                    <article class="cmd-run">
+                      <div class="cmd-runhead">
+                        <div class="cmd-runmain">
+                          <span class="cmd-num ok">1</span>
+                          <span class="cmd-prompt">$</span>
+                          <span class="cmd-cmd">git status</span>
+                          <span class="cmd-actions" aria-hidden="true"><svg><use href="#i-copy"/></svg><svg><use href="#i-enter"/></svg></span>
+                        </div>
+                        <div class="cmd-meta">
+                          <span class="ok">Done</span>
+                          <label class="cmd-wrap"><input type="checkbox" checked> Wrap lines</label>
+                        </div>
+                      </div>
+                      <pre class="cmd-log">On branch master
+Your branch is up to date with 'origin/master'.
+
+nothing to commit, working tree clean</pre>
+                    </article>
+
+                    <article class="cmd-run">
+                      <div class="cmd-runhead">
+                        <div class="cmd-runmain">
+                          <span class="cmd-num running">2</span>
+                          <span class="cmd-prompt">$</span>
+                          <span class="cmd-cmd">go test ./...</span>
+                          <span class="cmd-actions" aria-hidden="true"><svg><use href="#i-copy"/></svg></span>
+                        </div>
+                        <div class="cmd-meta">
+                          <span class="run">Running</span>
+                          <span class="mini-stop">Stop</span>
+                        </div>
+                      </div>
+                    </article>
+                  </div>
+
+                  <div class="cmd-composer">
+                    <div class="cmd-suggest" role="listbox" aria-label="Command suggestions">
+                      <div class="cmd-suggest-count">3/42</div>
+                      <div class="cmd-suggest-row is-picked" role="option" aria-selected="true"><span><em>git</em> status</span><span class="meta">ok</span></div>
+                      <div class="cmd-suggest-row" role="option"><span><em>git</em> diff --stat</span><span class="meta">history</span></div>
+                      <div class="cmd-suggest-row" role="option"><span><em>git</em> log --oneline -5</span><span class="meta">history</span></div>
+                    </div>
+                    <div class="cmd-cwd"><svg><use href="#i-folder"/></svg><span>~/Projects/ai-critic</span></div>
+                    <div class="cmd-bar">
+                      <div class="cmd-field"><span class="dollar">$</span><span class="typed">git</span><span class="caret"></span></div>
+                      <span class="cmd-runbtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" fill="currentColor"/></svg>Run</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <nav class="bottomnav" aria-label="Bottom navigation">
+            <span class="navbtn"><svg><use href="#i-home"/></svg><span>Home</span></span>
+            <span class="navbtn"><svg><use href="#i-agent"/></svg><span>Agent</span></span>
+            <span class="navbtn active"><svg><use href="#i-terminal"/></svg><span>Terminal</span></span>
+            <span class="navbtn"><svg><use href="#i-services"/></svg><span>Services</span></span>
+            <span class="navbtn"><svg><use href="#i-files"/></svg><span>Files</span></span>
+          </nav>
+        </div>
+        <div class="url-note"><span class="dot">URL</span><span class="path">/project/ai-critic/terminal?tab=cmd</span><span class="refresh ok">↻ 刷新仍停留 Cmd</span></div>
+      </figure>
+    </div>
+    <p class="change"><b>变化:</b><span>从 Terminal 头部的独立 <b>Cmd</b> 按钮切到只渲染 Cmd 的专用多 tab 工作区；URL 写入 <b>?tab=cmd</b>。Cmd 自己的 tabs 支持 <b>+</b> 新增和 <b>×</b> 关闭，Terminal 的 tabs、Connected 与快捷键条不混入。</span></p>
+  </section>
+
+  <section class="pair" aria-labelledby="pair3-title">
+    <div class="pair-head">
+      <p class="pair-kicker">Pair 3 · 慢速网络与刷新</p>
+      <h2 id="pair3-title">URL 保持 Cmd，断线后运行行与输出仍在</h2>
+      <p>刷新、分享或 Back 时只读 URL 的 tab：缺省打开 Terminal，?tab=cmd 打开 Cmd。Cmd 的每次执行由服务端写日志，客户端按 byte cursor 轮询，重连后保留运行卡片、已到输出和 Stop。</p>
+    </div>
+
+    <div class="pair-grid">
+      <figure class="shot before" style="margin:0">
+        <figcaption class="shot-label"><strong>Before</strong><span>socket dropped</span></figcaption>
+        <div class="phone" role="img" aria-label="Before: Terminal reconnecting with frozen xterm output">
+          <div class="topbar">
+            <span class="icon-btn" aria-hidden="true"><svg><use href="#i-menu"/></svg></span>
+            <div class="project-pill"><span class="project-name">ai-critic</span><span class="project-chevron">▾</span></div>
+            <span class="icon-btn" aria-hidden="true"><svg><use href="#i-user"/></svg></span>
+          </div>
+          <div class="main">
+            <div class="region-wrap">
+              <div class="region">
+                <div class="term-ui">
+                  <div class="tm-head">
+                    <div class="tm-tabs">
+                      <span class="tm-tab"><span>Terminal 1</span><span class="x">×</span></span>
+                      <span class="tm-add">+</span>
+                    </div>
+                    <span class="tm-status bad"><span class="dot">○</span><span>Reconnecting</span></span>
+                    <span class="tm-zen">Zen</span>
+                    <span class="mode-btn"><svg><use href="#i-terminal"/></svg>Cmd</span>
+                  </div>
+                  <pre class="xterm"><span class="cyan">$</span> go test ./...
+
+<span class="dim">ok    ai-critic/server/terminal    0.42s</span>
+<span class="dim">?     ai-critic/server/sshservers  [no test files]</span>
+
+<span class="cyan">$</span> </pre>
+                  <div class="shortcuts">
+                    <span class="key">Tab</span><span class="key">←</span><span class="key">→</span><span class="key">↑</span><span class="key">↓</span><span class="key">Ctrl</span><span class="key">Esc</span><span class="key">^C</span><span class="key">^A</span><span class="key">^R</span><span class="key">^L</span><span class="key">Paste</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <nav class="bottomnav" aria-label="Bottom navigation">
+            <span class="navbtn"><svg><use href="#i-home"/></svg><span>Home</span></span>
+            <span class="navbtn"><svg><use href="#i-agent"/></svg><span>Agent</span></span>
+            <span class="navbtn active"><svg><use href="#i-terminal"/></svg><span>Terminal</span></span>
+            <span class="navbtn"><svg><use href="#i-services"/></svg><span>Services</span></span>
+            <span class="navbtn"><svg><use href="#i-files"/></svg><span>Files</span></span>
+          </nav>
+        </div>
+        <div class="url-note"><span class="dot">URL</span><span class="path">/project/ai-critic/terminal</span><span class="refresh warn">刷新 / 重连 → Terminal</span></div>
+      </figure>
+
+      <figure class="shot after" style="margin:0">
+        <figcaption class="shot-label"><strong>After</strong><span>polling resumes at cursor</span></figcaption>
+        <div class="phone" role="img" aria-label="After: Cmd keeps the running row and partial output">
+          <div class="topbar">
+            <span class="icon-btn" aria-hidden="true"><svg><use href="#i-menu"/></svg></span>
+            <div class="project-pill"><span class="project-name">ai-critic</span><span class="project-chevron">▾</span></div>
+            <span class="icon-btn" aria-hidden="true"><svg><use href="#i-user"/></svg></span>
+          </div>
+          <div class="main">
+            <div class="region-wrap">
+              <div class="region">
+                <div class="cmd-ui">
+                  <div class="cmd-head">
+                    <div class="tm-tabs">
+                      <span class="tm-tab"><span>Cmd 1</span><span class="x">×</span></span>
+                      <span class="tm-tab is-on"><span>Cmd 2</span><span class="x">×</span></span>
+                      <span class="tm-add">+</span>
+                    </div>
+                    <span class="mode-btn is-raw"><svg><use href="#i-terminal"/></svg>Terminal</span>
+                  </div>
+                  <div class="cmd-stream">
+                    <div class="cmd-tools"><span class="cmd-clear"><svg><use href="#i-trash"/></svg>Clear</span></div>
+
+                    <article class="cmd-run">
+                      <div class="cmd-runhead">
+                        <div class="cmd-runmain">
+                          <span class="cmd-num ok">1</span>
+                          <span class="cmd-prompt">$</span>
+                          <span class="cmd-cmd">git status</span>
+                          <span class="cmd-actions" aria-hidden="true"><svg><use href="#i-copy"/></svg><svg><use href="#i-enter"/></svg></span>
+                        </div>
+                        <div class="cmd-meta"><span class="ok">Done</span></div>
+                      </div>
+                    </article>
+
+                    <article class="cmd-run">
+                      <div class="cmd-runhead">
+                        <div class="cmd-runmain">
+                          <span class="cmd-num running">2</span>
+                          <span class="cmd-prompt">$</span>
+                          <span class="cmd-cmd">go test ./...</span>
+                          <span class="cmd-actions" aria-hidden="true"><svg><use href="#i-copy"/></svg></span>
+                        </div>
+                        <div class="cmd-meta">
+                          <span class="run">Running</span>
+                          <span style="display:inline-flex;align-items:center;gap:8px">
+                            <label class="cmd-wrap"><input type="checkbox" checked> Wrap lines</label>
+                            <span class="mini-stop">Stop</span>
+                          </span>
+                        </div>
+                      </div>
+                      <pre class="cmd-log">=== RUN   TestTerminalReconnect
+<span class="green">--- PASS: TestTerminalReconnect (0.41s)</span>
+ok    ai-critic/server/terminal    0.41s
+=== RUN   TestCmdCatalog
+<span class="dim">    catalog_test.go:42: reading history…</span>▍</pre>
+                    </article>
+                  </div>
+
+                  <div class="cmd-composer">
+                    <div class="cmd-cwd"><svg><use href="#i-folder"/></svg><span>~/Projects/ai-critic</span></div>
+                    <div class="cmd-bar">
+                      <div class="cmd-field"><span class="dollar">$</span><span class="placeholder">Type a command</span></div>
+                      <span class="cmd-runbtn off"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" fill="currentColor"/></svg>Run</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <nav class="bottomnav" aria-label="Bottom navigation">
+            <span class="navbtn"><svg><use href="#i-home"/></svg><span>Home</span></span>
+            <span class="navbtn"><svg><use href="#i-agent"/></svg><span>Agent</span></span>
+            <span class="navbtn active"><svg><use href="#i-terminal"/></svg><span>Terminal</span></span>
+            <span class="navbtn"><svg><use href="#i-services"/></svg><span>Services</span></span>
+            <span class="navbtn"><svg><use href="#i-files"/></svg><span>Files</span></span>
+          </nav>
+        </div>
+        <div class="url-note"><span class="dot">URL</span><span class="path">/project/ai-critic/terminal?tab=cmd</span><span class="refresh ok">↻ 刷新仍停留 Cmd</span></div>
+      </figure>
+    </div>
+    <p class="change"><b>变化:</b><span>网络断开时，Terminal 只留下 <b>Reconnecting</b> 和冻结的 xterm；<b>?tab=cmd</b> 的 Cmd 专用 tab 保留运行卡片、已到输出和 <b>Stop</b>，恢复后按 cursor 续读，刷新也仍由 URL 保持在 Cmd。</span></p>
+  </section>
+
+  <p class="capture-note">外壳、顶部项目栏与底部 Home / Agent / Terminal / Services / Files 五栏在 Before 与 After 完全一致；虚线内是唯一变化区域。手机框下的 URL 注释用于说明 <b>?tab=cmd</b> 的持久化，不属于浏览器外壳。</p>
+</main>
+</body>
+</html>
