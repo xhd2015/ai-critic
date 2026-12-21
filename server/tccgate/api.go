@@ -13,6 +13,8 @@ const (
 	StatusPath    = "/api/tcc-gate/status"
 	AuthorizePath = "/api/tcc-gate/authorize"
 	SettingsPath  = "/api/tcc-gate/settings"
+	// DecisionPath records the explicit answer from the one-time startup dialog.
+	DecisionPath = "/api/tcc-gate/decision"
 )
 
 var (
@@ -45,7 +47,12 @@ func SetForTest(m *Manager) func() {
 
 // StatusResponse is the shape every surface reads.
 type StatusResponse struct {
-	Status  Status   `json:"status"`
+	Status Status `json:"status"`
+	// Decision is the small vocabulary the UI reads: none|granted|denied|later.
+	// "none" is what makes the startup dialog appear.
+	Decision Decision `json:"decision"`
+	// Pending reports an authorize run in flight.
+	Pending bool     `json:"pending"`
 	Blocked []string `json:"blocked"`
 	// Targets lists every watched path with its display label, so a client can
 	// render the "would cover these" list without knowing the convention.
@@ -66,6 +73,8 @@ func buildStatus(m *Manager) StatusResponse {
 	st := m.Status()
 	return StatusResponse{
 		Status:              st.Status,
+		Decision:            st.Decision(),
+		Pending:             st.Pending(),
 		Blocked:             st.Blocked,
 		Targets:             m.Targets(),
 		NeedsFullDiskAccess: true,
@@ -110,6 +119,27 @@ func RegisterAPIWithManager(mux *http.ServeMux, m *Manager) {
 			resp.Error = err.Error()
 		}
 		writeJSON(w, http.StatusOK, resp)
+	})
+
+	// DecisionPath records the answer from the one-time startup dialog:
+	// {"decision":"denied"|"later"|"none"}.
+	mux.HandleFunc(DecisionPath, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		var body struct {
+			Decision Decision `json:"decision"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid json")
+			return
+		}
+		if _, err := m.Decide(body.Decision); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, buildStatus(m))
 	})
 
 	// SettingsPath opens the exact System Settings pane. A URL cannot grant the

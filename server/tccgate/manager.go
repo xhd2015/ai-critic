@@ -112,18 +112,58 @@ func (m *Manager) StartAuthorize(ctx context.Context) (State, error) {
 			run = runHelper
 		}
 		helperErr := run(runCtx, m.targets)
-		if errors.Is(helperErr, errHelperTimedOut) {
-			helperErr = nil // a timeout is the user's answer, not a fault
+		// A timeout is the user's answer ("no answer" → later), not a fault.
+		timedOut := errors.Is(helperErr, errHelperTimedOut)
+		if timedOut {
+			helperErr = nil
 		}
 
 		// Re-probe as the app itself. The helper and this process share one
 		// responsible process, so a probe here answers "is the gate open now"
 		// for every spawn site.
 		blocked := Probe(m.targets, m.probe)
-		m.store.Finish(blocked, helperErr)
+		m.store.Finish(blocked, timedOut, helperErr)
 	}()
 
 	return pending, nil
+}
+
+// DeniedGatedPath reports whether logical lies inside a gated directory the
+// user explicitly declined ("don't allow")
+//
+// The scanner calls this so a refused folder is never touched again: touching it
+// makes macOS ask the same question a second time, which is exactly the promise
+// "never ask again" rules out.
+func (m *Manager) DeniedGatedPath(logical string) bool {
+	if m.store.Get().Decision() != DecisionDenied {
+		return false
+	}
+	for _, t := range m.targets {
+		if logical == t.Path || strings.HasPrefix(logical, t.Path+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// DeniedGatedPath is the package-level form the disk scanner calls.
+func DeniedGatedPath(logical string) bool { return Get().DeniedGatedPath(logical) }
+
+// SkipReasonDenied is the report reason shown next to a skipped folder.
+const SkipReasonDenied = "not allowed by macOS (app data gate)"
+
+// Decide applies an explicit answer from the one-time startup dialog:
+// DecisionDenied, DecisionLater or DecisionNone (reset to "ask again").
+func (m *Manager) Decide(decision Decision) (State, error) {
+	switch decision {
+	case DecisionDenied, DecisionLater, DecisionGranted, DecisionNone:
+	default:
+		return m.store.Get(), fmt.Errorf("unknown decision %q", decision)
+	}
+	// A decision replaces an in-flight run: the helper would otherwise overwrite
+	// it when it settles. The run itself keeps running (it cannot be cancelled
+	// from here), but its result is discarded by the store's last-writer-wins.
+	return m.store.Decide(decision), nil
 }
 
 // PromptPossible reports whether a helper run can plausibly produce a system

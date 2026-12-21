@@ -3,6 +3,7 @@ package diskmon
 import (
 	"context"
 	"errors"
+	"github.com/xhd2015/ai-critic/server/tccgate"
 	"strconv"
 	"sync"
 	"time"
@@ -104,6 +105,9 @@ func (m *analysisManager) run(ctx context.Context, job *runningAnalysis) {
 	result, err := m.scan(ctx, scanConfig{
 		Roots:  roots,
 		Budget: scanBudget,
+		// The user answered "don't allow" → never touch the gated folders again
+		// (touching them would make macOS re-ask).
+		SkipGated: tccgate.DeniedGatedPath,
 		Progress: func(walked, files int64, noAccess int, phase string) {
 			m.noteProgress(job, walked, files, noAccess, phase, used)
 		},

@@ -11,10 +11,6 @@ import (
 // stateVersion guards the on-disk record against shape changes.
 const stateVersion = 1
 
-// declineCooldown is how long a refusal suppresses re-asking. Without it, every
-// grep in a cron loop would nag once per run.
-const declineCooldown = 7 * 24 * time.Hour
-
 // stateFileName is the record's base name, placed inside the store's dir.
 const stateFileName = "tcc-gate.json"
 
@@ -109,23 +105,21 @@ func (s *Store) set(mutate func(*State)) State {
 	return s.st
 }
 
-// NoteBlocked records newly observed denials. A granted or in-flight gate is
-// left alone: the evidence may be a stale log line, and downgrading a working
-// grant would reintroduce a prompt the user already answered.
+// NoteBlocked records newly observed denials. Only an undecided gate changes
+// status: a granted, denied, deferred or in-flight outcome is a decision the
+// user made, and stale log evidence must not reopen a question already
+// answered (that is how the old 30s probe turned into endless prompts).
 func (s *Store) NoteBlocked(paths []string) State {
 	return s.set(func(st *State) {
 		if len(paths) == 0 {
 			return
 		}
-		if st.Status == StatusGranted || st.Status == StatusPending {
-			return
-		}
-		if st.Status == StatusDeclined && withinCooldown(st.DeclinedAt, time.Now()) {
-			st.Blocked = mergePaths(st.Blocked, paths)
+		st.Blocked = mergePaths(st.Blocked, paths)
+		switch st.Status {
+		case StatusGranted, StatusPending, StatusDeclined, StatusLater:
 			return
 		}
 		st.Status = StatusNeedsAuth
-		st.Blocked = mergePaths(st.Blocked, paths)
 	})
 }
 
@@ -138,7 +132,11 @@ func (s *Store) Begin() State {
 }
 
 // Finish records the outcome of a helper run.
-func (s *Store) Finish(blocked []string, err error) State {
+//
+// timedOut distinguishes the two "still closed" endings: the user never
+// answered (→ later: do not ask at launch) vs the user answered "don't allow"
+// in the macOS dialog (→ denied: never ask again).
+func (s *Store) Finish(blocked []string, timedOut bool, err error) State {
 	return s.set(func(st *State) {
 		switch {
 		case err != nil:
@@ -149,9 +147,12 @@ func (s *Store) Finish(blocked []string, err error) State {
 			st.Blocked = nil
 			st.Error = ""
 			st.DeclinedAt = ""
+		case timedOut:
+			st.Status = StatusLater
+			st.Blocked = blocked
+			st.Error = ""
 		default:
-			// The helper ran and the gate is still closed: the user refused, or
-			// the prompt never rendered. Both mean "do not ask again now".
+			// The helper ran, the prompt appeared and the user said Don't Allow.
 			st.Status = StatusDeclined
 			st.Blocked = blocked
 			st.DeclinedAt = time.Now().Format(time.RFC3339)
@@ -159,16 +160,30 @@ func (s *Store) Finish(blocked []string, err error) State {
 	})
 }
 
-// withinCooldown reports whether a decline still suppresses prompting.
-func withinCooldown(declinedAt string, now time.Time) bool {
-	if declinedAt == "" {
-		return false
-	}
-	at, err := time.Parse(time.RFC3339, declinedAt)
-	if err != nil {
-		return false
-	}
-	return now.Sub(at) < declineCooldown
+// Decide applies an explicit answer from the one-time startup dialog.
+//
+// DecisionNone resets to undecided so the dialog appears again on the next
+// launch — that is the "re-check" path after a reset or a re-signing.
+func (s *Store) Decide(decision Decision) State {
+	return s.set(func(st *State) {
+		switch decision {
+		case DecisionDenied:
+			if st.DeclinedAt == "" {
+				st.DeclinedAt = time.Now().Format(time.RFC3339)
+			}
+			st.Status = StatusDeclined
+			st.Error = ""
+		case DecisionLater:
+			st.Status = StatusLater
+			st.Error = ""
+		case DecisionGranted:
+			st.Status = StatusGranted
+			st.Error = ""
+		case DecisionNone:
+			st.Status = StatusUnknown
+			st.Error = ""
+		}
+	})
 }
 
 // mergePaths appends unseen paths, preserving order.

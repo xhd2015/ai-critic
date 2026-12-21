@@ -32,11 +32,51 @@ const (
 	StatusPending Status = "pending"
 	// StatusGranted means the gate is open; children no longer hit EPERM.
 	StatusGranted Status = "granted"
-	// StatusDeclined means the user refused; we stop asking until cooldown.
+	// StatusDeclined means the user refused ("don't allow"); we never touch the
+	// gated directories and never ask again.
 	StatusDeclined Status = "declined"
+	// StatusLater means the user chose "later" in the one-time dialog: do not
+	// show the dialog again at launch, but a real access may still make macOS
+	// ask (that is today's behaviour, chosen deliberately).
+	StatusLater Status = "later"
 	// StatusFailed means the prompt never appeared (signature mismatch).
 	StatusFailed Status = "failed"
 )
+
+// Decision is the user-facing, persisted decision shown in the menubar and in
+// the startup dialog. It is derived from Status so the API can expose one small
+// vocabulary (none|granted|denied|later) instead of the internal states.
+type Decision string
+
+const (
+	// DecisionNone means nothing has been decided yet: show the one-time
+	// startup dialog.
+	DecisionNone Decision = "none"
+	// DecisionGranted means the user allowed and the read confirmed it.
+	DecisionGranted Decision = "granted"
+	// DecisionDenied means the user said "don't allow": we skip the directories.
+	DecisionDenied Decision = "denied"
+	// DecisionLater means the user deferred: no dialog at launch.
+	DecisionLater Decision = "later"
+)
+
+// Decision maps the internal Status to the vocabulary the UI reads.
+func (st State) Decision() Decision {
+	switch st.Status {
+	case StatusGranted:
+		return DecisionGranted
+	case StatusDeclined:
+		return DecisionDenied
+	case StatusLater:
+		return DecisionLater
+	default:
+		// unknown, needs_auth, pending, failed: the user has not decided.
+		return DecisionNone
+	}
+}
+
+// Pending reports an authorize run in flight.
+func (st State) Pending() bool { return st.Status == StatusPending }
 
 // Target is one directory macOS gates as another app's data.
 type Target struct {

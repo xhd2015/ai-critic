@@ -269,16 +269,52 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Authorize the macOS app-data gate. The server runs a helper that stays
-    /// alive across the system prompt, then re-probes; the resulting state comes
-    /// back on the same call so the menu updates without waiting for the poll.
-    func authorizeGate() async {
-        do {
-            gateStatus = try await ServerClient.shared.tccGateAuthorize()
-        } catch {
-            // A refused or unanswered prompt leaves the prior state meaningful;
-            // refresh it rather than inventing a local failure.
-            gateStatus = try? await ServerClient.shared.tccGateStatus()
+    /// Show the one-time global dialog if nothing has been decided yet. Called
+    /// once at launch (applicationDidFinishLaunching), never from the refresh
+    /// loop: re-showing on a timer is the nagging this design removes.
+    @available(macOS 15.0, *)
+    func presentGateDialogIfNeeded() {
+        guard TCCGateFormatter.shouldShowStartupDialog(gateStatus) else { return }
+        TCCGateDialogController.shared.show(state: self)
+    }
+
+    /// Re-open the global dialog on demand (menubar row, Settings section).
+    func openGateDialog() {
+        if #available(macOS 15.0, *) {
+            TCCGateDialogController.shared.show(state: self)
+        }
+    }
+
+    /// Apply the user's answer from the dialog.
+    @available(macOS 15.0, *)
+    func handleGateChoice(_ choice: TCCGateChoice) {
+        Task { @MainActor in
+            switch choice {
+            case .allow:
+                // Starts the long-lived helper; the response already carries
+                // pending=true, which switches the dialog to its waiting state.
+                do {
+                    gateStatus = try await ServerClient.shared.tccGateAuthorize()
+                } catch {
+                    gateStatus = try? await ServerClient.shared.tccGateStatus()
+                }
+                await waitForGateSettle()
+            case .deny:
+                gateStatus = try? await ServerClient.shared.tccGateDecide("denied")
+            case .later:
+                gateStatus = try? await ServerClient.shared.tccGateDecide("later")
+            }
+        }
+    }
+
+    /// Poll until the authorize run settles (helper answered or timed out).
+    private func waitForGateSettle() async {
+        for _ in 0..<60 {
+            if let s = try? await ServerClient.shared.tccGateStatus() {
+                gateStatus = s
+                if !s.isPending { return }
+            }
+            try? await Task.sleep(nanoseconds: 700_000_000)
         }
     }
 
@@ -302,6 +338,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             if #available(macOS 15.0, *) {
                 ITermSwitcherHotKeyMonitor.shared.start()
                 SpaceLabelOverlayController.shared.start()
+                // One-time global dialog: only when nothing has been decided yet.
+                // Deliberately here, not inside the refresh loop that re-arms the
+                // question every 30s.
+                state?.presentGateDialogIfNeeded()
             }
         }
     }
@@ -386,17 +426,10 @@ private struct MenuBarDropdownContent: View {
             // terminal, a cron task or a detached service surfaces here, because
             // the grant itself is per-bundle and this is the only place a user
             // who is not watching a terminal will notice it.
-            if let gateLine = TCCGateFormatter.statusLine(state.gateStatus) {
-                if TCCGateFormatter.prefersSettingsFallback(state.gateStatus) {
-                    Button(gateLine) { state.openGateSettings() }
-                        .accessibilityIdentifier("tcc-gate-menu-row")
-                } else {
-                    Button(gateLine) {
-                        Task { await state.authorizeGate() }
-                    }
+            if let gateLine = TCCGateFormatter.menuLine(state.gateStatus) {
+                Button(gateLine) { state.openGateDialog() }
                     .disabled(!TCCGateFormatter.isActionable(state.gateStatus))
                     .accessibilityIdentifier("tcc-gate-menu-row")
-                }
             }
 
             Divider()

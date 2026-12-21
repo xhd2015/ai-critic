@@ -7,6 +7,11 @@ import Foundation
 /// service all report through this same record.
 public struct TCCGateStatus: Decodable, Equatable {
     public var status: String
+    /// What the user decided in the one-time dialog: none | granted | denied | later.
+    /// `none` is the one value that makes the startup dialog appear.
+    public var decision: String
+    /// True while the long-lived helper waits for the macOS prompt to be answered.
+    public var pending: Bool
     public var blocked: [String]
     public var targets: [TCCGateTarget]
     /// False once macOS has recorded a decision: later helpers are denied
@@ -18,6 +23,8 @@ public struct TCCGateStatus: Decodable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case status
+        case decision
+        case pending
         case blocked
         case targets
         case promptPossible = "prompt_possible"
@@ -26,11 +33,15 @@ public struct TCCGateStatus: Decodable, Equatable {
         case error
     }
 
-    /// Tolerant decode: an older server omits prompt_possible, and defaulting it
-    /// to false would wrongly send the user to Settings.
+    /// Tolerant decode: an older server omits decision/pending/prompt_possible,
+    /// and defaulting prompt_possible to false would wrongly send the user to
+    /// Settings. A missing decision is derived from status so an old server
+    /// still produces a sane dialog trigger.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         status = try c.decode(String.self, forKey: .status)
+        decision = try c.decodeIfPresent(String.self, forKey: .decision) ?? TCCGateFormatter.decisionFromStatus(status)
+        pending = try c.decodeIfPresent(Bool.self, forKey: .pending) ?? (status == "pending")
         blocked = try c.decodeIfPresent([String].self, forKey: .blocked) ?? []
         targets = try c.decodeIfPresent([TCCGateTarget].self, forKey: .targets) ?? []
         promptPossible = try c.decodeIfPresent(Bool.self, forKey: .promptPossible) ?? true
@@ -41,6 +52,8 @@ public struct TCCGateStatus: Decodable, Equatable {
 
     public init(
         status: String,
+        decision: String? = nil,
+        pending: Bool = false,
         blocked: [String] = [],
         targets: [TCCGateTarget] = [],
         promptPossible: Bool = true,
@@ -49,6 +62,8 @@ public struct TCCGateStatus: Decodable, Equatable {
         error: String? = nil
     ) {
         self.status = status
+        self.decision = decision ?? TCCGateFormatter.decisionFromStatus(status)
+        self.pending = pending
         self.blocked = blocked
         self.targets = targets
         self.promptPossible = promptPossible
@@ -56,6 +71,9 @@ public struct TCCGateStatus: Decodable, Equatable {
         self.declinedAt = declinedAt
         self.error = error
     }
+
+    /// True while an authorize run is awaiting the macOS prompt.
+    public var isPending: Bool { pending || status == "pending" }
 }
 
 /// One gated directory with its display label.
@@ -64,75 +82,106 @@ public struct TCCGateTarget: Decodable, Equatable {
     public var label: String
 }
 
-/// Labels for the menubar line. Kept in Shared so a unit test can pin the copy
-/// without launching the app.
+/// The three answers offered by the one-time startup dialog.
+public enum TCCGateChoice: String, CaseIterable {
+    case allow
+    case deny
+    case later
+}
+
+/// Labels for the startup dialog and the menubar row. Kept in Shared so a unit
+/// test can pin the copy without launching the app or firing a real prompt.
 public enum TCCGateFormatter {
-    /// The line shown under the daemon status. Nil means "show nothing" — the
-    /// steady state must not add noise to the menu.
-    public static func statusLine(_ status: TCCGateStatus?) -> String? {
-        guard let status else { return nil }
-        switch status.status {
-        case "needs_auth":
-            return "⚠ Other-app data blocked (\(status.blocked.count) folders)"
-        case "pending":
-            return "Waiting for macOS…"
-        case "declined":
-            return "Other-app data blocked — declined"
-        case "failed":
-            return "Other-app data blocked — authorization failed"
-        default:
-            // "unknown" and "granted" both mean "nothing to report": an open
-            // gate is the desired steady state, not a badge to display.
-            return nil
+    public static let decisionNone = "none"
+    public static let decisionGranted = "granted"
+    public static let decisionDenied = "denied"
+    public static let decisionLater = "later"
+
+    /// Map a legacy status string to the decision vocabulary.
+    public static func decisionFromStatus(_ status: String) -> String {
+        switch status {
+        case "granted": return decisionGranted
+        case "declined": return decisionDenied
+        case "later": return decisionLater
+        default: return decisionNone
         }
     }
 
-    /// Whether the menu row should be clickable (opens the authorize sheet).
+    /// Whether the one-time startup dialog must be shown now.
+    ///
+    /// Only `decision == none` asks; a grant, a refusal and an explicit "later"
+    /// are all answers — showing the dialog again would be the nagging this
+    /// design exists to remove. Pending is in flight, so the dialog is already up.
+    public static func shouldShowStartupDialog(_ status: TCCGateStatus?) -> Bool {
+        guard let status else { return false }
+        return !status.isPending && status.decision == decisionNone
+    }
+
+    /// The menubar row. Nil means the steady state: no row at all.
+    public static func menuLine(_ status: TCCGateStatus?) -> String? {
+        guard let status else { return nil }
+        if status.isPending { return "Waiting for macOS…" }
+        switch status.decision {
+        case decisionNone: return "Other-app data — Not decided…"
+        case decisionDenied: return "Other-app data — Not allowed"
+        case decisionLater: return "Other-app data — Not decided"
+        default: return nil // granted: nothing to report
+        }
+    }
+
+    /// Whether a menu click should open the dialog (granted is terminal).
     public static func isActionable(_ status: TCCGateStatus?) -> Bool {
         guard let status else { return false }
-        return status.status == "needs_auth" || status.status == "declined" || status.status == "failed"
+        return !status.isPending && status.decision != decisionGranted
     }
 
-    /// Whether the row should open System Settings instead of running a helper.
-    ///
-    /// Two independent reasons: the user already refused, or macOS has recorded
-    /// a decision so no helper can produce a prompt anymore.
-    public static func prefersSettingsFallback(_ status: TCCGateStatus?) -> Bool {
-        guard let status else { return false }
-        if !status.promptPossible { return true }
-        return status.status == "declined" || status.status == "failed"
-    }
+    // MARK: - Startup dialog copy
 
-    /// The button title on the terminal strip.
-    public static func actionTitle(_ status: TCCGateStatus?) -> String {
-        guard let status else { return "Authorize once" }
-        switch status.status {
-        case "pending":
-            return "Waiting for macOS…"
-        case "declined", "failed":
-            return "Open Full Disk Access"
-        default:
-            return "Authorize once"
+    public static let dialogTitle = "Allow ai-critic to read other apps' data?"
+    public static let dialogSubtitle =
+        "macOS will ask you to confirm once. Once you decide, it won't ask you again."
+    public static let dialogDirsNote = "These folders are gated by macOS:"
+    public static let dialogWaitingTitle = "Waiting for macOS…"
+    public static let dialogWaitingDetail =
+        "Click Allow in the system dialog. If you don't answer within 30 seconds, we treat it as Later."
+    public static let dialogFailedDetail =
+        "The macOS prompt never appeared. Grant it in System Settings instead."
+    public static let manageSettingsTitle = "Manage in System Settings…"
+    public static let dialogRecheckTitle = "macOS no longer has a record"
+    public static let dialogRecheckDetail =
+        "It was reset (tccutil reset) or the app was re-signed. Allow again?"
+
+    public static func choiceTitle(_ choice: TCCGateChoice) -> String {
+        switch choice {
+        case .allow: return "Allow…"
+        case .deny: return "Don't allow"
+        case .later: return "Later"
         }
     }
 
-    /// One-line explanation for the terminal strip: why the errors appeared.
-    public static func inlineDetail(_ status: TCCGateStatus?) -> String {
-        guard let status else { return "Some folders are blocked by macOS" }
-        let n = status.blocked.count
-        switch status.status {
-        case "needs_auth":
-            return "\(n) folder\(n == 1 ? "" : "s") blocked by macOS — the scan itself did not fail"
-        case "pending":
-            return "Hold on — answer the macOS prompt to grant access"
-        case "declined":
-            return "Access declined; asking again in 7 days"
-        case "failed":
-            return "The macOS prompt never appeared — grant it in Settings instead"
-        case "granted":
-            return "Access granted"
-        default:
-            return "Some folders are blocked by macOS"
+    public static func choiceDetail(_ choice: TCCGateChoice) -> String {
+        switch choice {
+        case .allow: return "macOS will ask once. Allow, and it won't ask again."
+        case .deny: return "Never ask again; the disk scan skips these folders."
+        case .later: return "Keep the current behaviour: macOS still asks when an app needs the data."
         }
+    }
+
+    /// One short line for the Settings section.
+    public static func settingsSummary(_ status: TCCGateStatus?) -> String {
+        guard let status else { return "Not connected" }
+        if status.isPending { return "Waiting for macOS…" }
+        switch status.decision {
+        case decisionGranted: return "Granted · disk scan reads these folders"
+        case decisionDenied: return "Not allowed · disk scan skips these folders"
+        case decisionLater: return "Not decided · macOS may still ask"
+        default: return "Not decided"
+        }
+    }
+
+    /// The list of directories the dialog shows, from the server's targets.
+    public static func dialogDirectories(_ status: TCCGateStatus?) -> [String] {
+        guard let status else { return [] }
+        return status.targets.map(\.label)
     }
 }

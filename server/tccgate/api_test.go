@@ -131,10 +131,11 @@ func TestAuthorizeTimeoutIsADecisionNotAFailure(t *testing.T) {
 	m.runHelp = func(context.Context, []Target) error { return errHelperTimedOut }
 
 	resp := authorizeAndSettle(t, mux, m)
-	// "Nobody answered the prompt" must not be reported as a broken helper:
-	// StatusFailed sends the user to Settings over a prompt they ignored.
-	if resp.Status != StatusDeclined {
-		t.Fatalf("status = %q, want declined after a timeout, not failed", resp.Status)
+	// "Nobody answered the prompt" must not be reported as a broken helper —
+	// StatusFailed would send the user to Settings over a prompt they ignored —
+	// and it is not a refusal either: it is "later" (no dialog at next launch).
+	if resp.Status != StatusLater || resp.Decision != DecisionLater {
+		t.Fatalf("status=%q decision=%q, want later/later after a timeout", resp.Status, resp.Decision)
 	}
 }
 
@@ -185,5 +186,72 @@ func TestPromptPossibleTracksRecordedDecision(t *testing.T) {
 
 	if status().PromptPossible {
 		t.Fatal("prompt_possible must be false after a recorded refusal")
+	}
+}
+
+func TestDecisionEndpointRecordsAnswer(t *testing.T) {
+	mux, m := newTestMux(t)
+
+	post := func(decision string) StatusResponse {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, DecisionPath, strings.NewReader(`{"decision":"`+decision+`"}`))
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("decision %q → %d, want 200", decision, rec.Code)
+		}
+		var resp StatusResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return resp
+	}
+
+	if got := post("denied"); got.Decision != DecisionDenied {
+		t.Fatalf("denied → decision %q", got.Decision)
+	}
+	if got := post("later"); got.Decision != DecisionLater {
+		t.Fatalf("later → decision %q", got.Decision)
+	}
+	// "none" is the re-check path: the startup dialog must appear again.
+	if got := post("none"); got.Decision != DecisionNone {
+		t.Fatalf("none → decision %q", got.Decision)
+	}
+	if m.Status().Status != StatusUnknown {
+		t.Fatalf("status = %q, want unknown after reset", m.Status().Status)
+	}
+}
+
+func TestDecisionEndpointRejectsBadPayload(t *testing.T) {
+	mux, _ := newTestMux(t)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, DecisionPath, strings.NewReader(`{"decision":"whatever"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+}
+
+func TestStatusExposesDecisionAndPending(t *testing.T) {
+	mux, m := newTestMux(t)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, StatusPath, nil))
+	var resp StatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Decision != DecisionNone {
+		t.Fatalf("fresh decision = %q, want none (the dialog trigger)", resp.Decision)
+	}
+	if resp.Pending {
+		t.Fatal("fresh status must not be pending")
+	}
+
+	m.store.Begin()
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, StatusPath, nil))
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !resp.Pending || resp.Decision != DecisionNone {
+		t.Fatalf("pending response = %+v", resp)
 	}
 }

@@ -45,7 +45,7 @@ struct LocalMainWindow: View {
                 )
             case .settings:
                 ScrollView {
-                    LocalSettingsRoot()
+                    LocalSettingsRoot(state: state)
                 }
                 .navigationTitle("Settings")
             }

@@ -129,6 +129,19 @@ final class ServerClient {
         return try JSONDecoder().decode(TCCGateStatus.self, from: data)
     }
 
+    /// POST /api/tcc-gate/decision — records an explicit answer from the
+    /// one-time startup dialog: "denied" | "later" | "none".
+    func tccGateDecide(_ decision: String) async throws -> TCCGateStatus {
+        let (data, response) = try await postJSON(
+            path: "/api/tcc-gate/decision",
+            body: ["decision": decision]
+        )
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw ServerClientError.unreachable("gate decision request failed")
+        }
+        return try JSONDecoder().decode(TCCGateStatus.self, from: data)
+    }
+
     /// POST /api/tcc-gate/settings — opens the Full Disk Access pane.
     func tccGateOpenSettings() async throws {
         _ = try await postEmpty(path: "/api/tcc-gate/settings")

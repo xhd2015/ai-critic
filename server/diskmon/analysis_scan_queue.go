@@ -445,6 +445,9 @@ func (a *scanAccumulator) skipDir(logical, name string) (kind, reason string, sk
 	if reason, ok := skipPaths[logical]; ok {
 		return SkipByDesign, reason, true
 	}
+	if a.cfg.SkipGated != nil && a.cfg.SkipGated(logical) {
+		return SkipPermission, "not allowed by macOS (app data gate)", true
+	}
 	if isCloudDrive(logical) {
 		return SkipByDesign, "cloud drive", true
 	}

@@ -29,6 +29,11 @@ type scanConfig struct {
 	// Workers caps how many directories are read at the same time; 0 picks a
 	// default from GOMAXPROCS.
 	Workers int
+	// SkipGated asks whether a logical directory must not be entered because
+	// macOS gates it and the user declined. Nil (tests, non-macOS) means no
+	// gating. Without it a refusal answered in the app would not be honoured by
+	// the next disk scan.
+	SkipGated func(logical string) bool
 }
 
 type scanResult struct {

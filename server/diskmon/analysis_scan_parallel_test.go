@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -604,5 +605,52 @@ func TestAbandonAfterSettleIsANoOp(t *testing.T) {
 	states := acc.priorityStatesLocked()
 	if len(states) != 1 || states[0].State != RootDone {
 		t.Errorf("priority states = %+v, want ~ done", states)
+	}
+}
+
+// TestScanSkipsGatedDirsWhenDeclined proves the "don't allow" answer is honoured
+// by the disk walk: the gated subtree must not be counted and must be reported
+// as a permission skip. Otherwise the scan would make macOS ask the same
+// question again after the user already said no.
+func TestScanSkipsGatedDirsWhenDeclined(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "Users", "me")
+	gated := filepath.Join(home, "Library", "Containers")
+	inside := filepath.Join(gated, "com.apple.mail")
+	if err := os.MkdirAll(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inside, "mail.db"), make([]byte, 4<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := runScan(context.Background(), scanConfig{
+		Roots:   []string{root},
+		Home:    home,
+		Volume:  root,
+		Budget:  30 * time.Second,
+		Workers: 2,
+		// SkipGated receives the classifier's logical path, not the physical one.
+		SkipGated: func(logical string) bool {
+			return strings.Contains(logical, "Containers")
+		},
+	})
+	if err != nil {
+		t.Fatalf("runScan: %v", err)
+	}
+
+	for _, entry := range result.Entries {
+		if strings.Contains(entry.Path, "Containers") {
+			t.Errorf("gated subtree was counted: %+v", entry)
+		}
+	}
+	found := false
+	for _, skip := range result.Skipped {
+		if skip.Kind == SkipPermission && strings.Contains(skip.Path, "Containers") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("gated subtree missing from skipped list: %+v", result.Skipped)
 	}
 }

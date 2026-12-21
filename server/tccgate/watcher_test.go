@@ -1,8 +1,6 @@
 package tccgate
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -97,36 +95,10 @@ func TestTapWriterIsSafeForConcurrentWrites(t *testing.T) {
 	}
 }
 
-func TestPollOnceOpensGateWhenProbePasses(t *testing.T) {
-	m := New("/home/me", NewStore(t.TempDir()))
-	m.store.NoteBlocked([]string{"/home/me/Library/Mail"}) // start blocked
-	m.probe = func(string) bool { return false }
-
-	m.pollOnce()
-
-	if m.Status().Status != StatusGranted {
-		t.Fatalf("status = %q, want granted once the probe passes", m.Status().Status)
-	}
-}
-
-func TestPollOnceLeavesPendingAlone(t *testing.T) {
-	m := New("/home/me", NewStore(t.TempDir()))
-	m.store.Begin() // an authorize run owns the state
-	m.probe = func(string) bool { return true }
-
-	m.pollOnce()
-
-	// The in-flight run must not be stomped by the poller: it is the one that
-	// will report the real outcome.
-	if m.Status().Status != StatusPending {
-		t.Fatalf("status = %q, want pending", m.Status().Status)
-	}
-}
-
 // TestStalePendingIsClearedOnLoad pins the bug a restart exposed: pending is an
 // in-flight marker set by a helper inside the running process. If the process
-// dies, the record survives and pollOnce skips it forever, so the gate reads
-// "Waiting for macOS…" with no helper alive and never recovers.
+// dies, the record survives, and the UI would read "Waiting for macOS…" with no
+// helper alive and never recover.
 func TestStalePendingIsClearedOnLoad(t *testing.T) {
 	dir := t.TempDir()
 
@@ -141,26 +113,5 @@ func TestStalePendingIsClearedOnLoad(t *testing.T) {
 	reloaded := NewStore(dir)
 	if got := reloaded.Get().Status; got != StatusNeedsAuth {
 		t.Fatalf("status = %q after reload, want needs_auth", got)
-	}
-}
-
-// TestPollOnceRecoversAfterStalePending proves the poller can now make progress:
-// it skips pending by design, so a stale pending would otherwise be terminal.
-func TestPollOnceRecoversAfterStalePending(t *testing.T) {
-	dir := t.TempDir()
-	NewStore(dir).Begin()
-
-	// A real home, so the targets exist and the probe is actually consulted.
-	home := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(home, "Library", "Mail"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	m := New(home, NewStore(dir))
-	m.probe = func(string) bool { return true }
-	m.pollOnce()
-
-	if got := m.Status().Status; got != StatusNeedsAuth {
-		t.Fatalf("status = %q after poll, want needs_auth", got)
 	}
 }

@@ -259,11 +259,6 @@ func Serve(port int, dev bool) error {
 		Handler:           handler,
 	}
 
-	// gateCtx lives for the whole server, not just the dev-server window below:
-	// the TCC watcher must keep probing for the full process lifetime.
-	gateCtx, gateCancel := context.WithCancel(context.Background())
-	defer gateCancel()
-
 	if dev || frontendPort != 0 {
 		// Only auto-start vite when --dev is set AND no explicit --frontend-port
 		// If --frontend-port is set, assume vite/frontend is externally managed
@@ -312,11 +307,6 @@ func Serve(port int, dev bool) error {
 	if err != nil {
 		return err
 	}
-
-	// The gate watcher probes as this process — the responsible process every
-	// child inherits — so its verdict covers terminal, cron and detached
-	// services alike. Started here because RegisterAPI has no lifetime.
-	tccgate.Get().StartWatcher(gateCtx)
 
 	// Loopback event-bus publish listener (hard-fails if port in use when enabled).
 	if err := eventbus.StartFromConfig(); err != nil {

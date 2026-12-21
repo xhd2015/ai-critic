@@ -1,0 +1,584 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>启动时一次性授权 — App 交互 Mockup</title>
+<style>
+  :root {
+    --bg: #04060c;
+    --panel: #080b13;
+    --card: #0f172a;
+    --card-hi: #141f36;
+    --line: #1e293b;
+    --line-soft: #16203a;
+    --accent: #22d3ee;
+    --accent-dim: #0e7490;
+    --text: #e9ecf5;
+    --muted: #94a3b8;
+    --faint: #64748b;
+    --danger: #ff6b6b;
+    --warn: #fbbf24;
+    --ok: #34d399;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Noto Sans CJK SC", sans-serif;
+    padding: 16px 12px 56px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+
+  /* ---------- page header ---------- */
+  .doc-kicker { font-size: 11px; letter-spacing: .22em; font-weight: 700; color: var(--accent); text-transform: uppercase; }
+  h1 { font-size: 20px; line-height: 1.35; margin-top: 4px; font-weight: 750; }
+  .doc-sub { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+  .doc-sub code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--accent); }
+  .legend {
+    display: flex; align-items: center; gap: 8px;
+    margin: 16px 0 4px; padding: 8px 10px;
+    border: 1px dashed #475569; border-radius: 8px;
+    font-size: 11.5px; color: var(--muted); background: rgba(71,85,105,.08);
+  }
+  .legend .sw { flex: none; width: 22px; height: 14px; border: 1px dashed var(--accent); border-radius: 3px; }
+
+  /* ---------- section ---------- */
+  section { margin-top: 28px; }
+  .sec-h { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .sec-n {
+    flex: none; width: 20px; height: 20px; border-radius: 6px;
+    background: rgba(34,211,238,.14); color: var(--accent);
+    font-size: 11px; font-weight: 750;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  h2 { font-size: 14px; font-weight: 750; letter-spacing: .01em; }
+  .sec-note { font-size: 11.5px; color: var(--faint); margin: 6px 0 12px; }
+
+  /* ---------- timeline ---------- */
+  .flow { display: grid; gap: 8px; }
+  .step {
+    display: flex; gap: 10px; align-items: flex-start;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .step .n {
+    flex: none; width: 22px; height: 22px; border-radius: 7px;
+    background: rgba(34,211,238,.14); color: var(--accent);
+    font-size: 11.5px; font-weight: 750;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .step .b { min-width: 0; }
+  .step .t { font-size: 12.5px; font-weight: 650; }
+  .step .d { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .step .d code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--accent); }
+  .arrow { text-align: center; color: var(--faint); font-size: 12px; line-height: 1; }
+
+  /* ---------- before/after pair ---------- */
+  .pair { display: grid; gap: 12px; }
+  @media (min-width: 720px) { .pair { grid-template-columns: 1fr 1fr; } }
+  .half { min-width: 0; }
+  .half-cap { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); margin-bottom: 6px; }
+  .change { font-size: 11.5px; color: var(--muted); margin-top: 6px; }
+  .change b { color: var(--accent); font-weight: 650; }
+
+  /* ---------- mac window mock ---------- */
+  .macwin {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    overflow: hidden; display: flex; flex-direction: column;
+  }
+  .macbar {
+    display: flex; align-items: center; gap: 6px;
+    padding: 8px 10px; border-bottom: 1px solid var(--line-soft);
+    background: #0a0f1b;
+  }
+  .macbtn { width: 9px; height: 9px; border-radius: 50%; background: #334155; flex: none; }
+  .mactitle { font-size: 11px; color: var(--faint); margin-left: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .macbody { display: flex; min-height: 210px; }
+  .sidebar {
+    flex: none; width: 96px; border-right: 1px solid var(--line-soft);
+    padding: 8px 6px; display: grid; gap: 2px; align-content: start;
+  }
+  .side-i {
+    font-size: 11px; color: var(--muted); padding: 5px 7px; border-radius: 6px;
+    display: flex; gap: 5px; align-items: center; white-space: nowrap;
+  }
+  .side-i.on { background: rgba(34,211,238,.10); color: var(--accent); }
+  .pane { flex: 1; min-width: 0; padding: 10px; display: grid; gap: 8px; align-content: start; }
+  .pane-h { font-size: 12px; font-weight: 700; }
+  .pane-p { font-size: 11.5px; color: var(--muted); }
+  .skel { height: 8px; border-radius: 4px; background: var(--line-soft); }
+  .skel.w70 { width: 70%; } .skel.w50 { width: 50%; } .skel.w85 { width: 85%; }
+
+  /* ---------- native macOS dialog (before) ---------- */
+  .native-dlg {
+    margin: 8px; padding: 14px 12px 10px;
+    background: #1b2233; border: 1px solid #2a3550; border-radius: 10px;
+    display: grid; gap: 8px;
+  }
+  .nd-icon { width: 32px; height: 32px; border-radius: 8px; background: #2a3550; }
+  .nd-t { font-size: 12.5px; font-weight: 700; line-height: 1.4; }
+  .nd-b { font-size: 11px; color: var(--muted); }
+  .nd-btns { display: flex; gap: 8px; }
+  .nd-btn {
+    flex: 1; text-align: center; font-size: 11.5px;
+    padding: 5px 8px; border: 1px solid #334155; border-radius: 6px;
+    background: #111827; color: var(--text);
+  }
+  .nd-btn.primary { background: #d9d9d9; color: #111; border-color: #d9d9d9; font-weight: 650; }
+
+  /* ---------- our sheet (after) ---------- */
+  .sheet {
+    margin: 8px; padding: 12px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    display: grid; gap: 8px;
+  }
+  .sheet-k { font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); font-weight: 700; }
+  .sheet-t { font-size: 13px; font-weight: 700; line-height: 1.35; }
+  .sheet-d { font-size: 11.5px; color: var(--muted); }
+  .sheet-d code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text); }
+
+  .changed { outline: 2px dashed var(--accent); outline-offset: 3px; border-radius: 10px; }
+
+  /* ---------- options ---------- */
+  .opt { display: grid; gap: 8px; }
+  .opt-i {
+    display: grid; grid-template-columns: auto 1fr; gap: 8px;
+    padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--panel);
+  }
+  .opt-i.sel { border-color: var(--accent); background: rgba(34,211,238,.06); }
+  .radio { width: 13px; height: 13px; border-radius: 50%; border: 1.5px solid var(--faint); margin-top: 3px; }
+  .opt-i.sel .radio { border-color: var(--accent); box-shadow: inset 0 0 0 3px var(--bg), inset 0 0 0 7px var(--accent); }
+  .opt-t { font-size: 12px; font-weight: 650; }
+  .opt-d { font-size: 11px; color: var(--muted); margin-top: 1px; }
+
+  .dirlist {
+    margin-top: 2px; padding: 8px 10px;
+    background: #0a0f1b; border: 1px solid var(--line-soft); border-radius: 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px; color: var(--muted);
+    display: grid; gap: 2px;
+  }
+  .dirlist span::before { content: "▸ "; color: var(--faint); }
+
+  .btnrow { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+  .btn {
+    font-size: 11.5px; padding: 6px 12px; border-radius: 7px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--text);
+    white-space: nowrap;
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #04121a; font-weight: 700; }
+  .btn.ghost { color: var(--muted); }
+  .btnlink { font-size: 11px; color: var(--accent); }
+
+  /* ---------- state cards ---------- */
+  .states { display: grid; gap: 10px; }
+  @media (min-width: 720px) { .states { grid-template-columns: repeat(3, 1fr); } }
+  .st { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .st .sw { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+  .st.ok { border-color: rgba(52,211,153,.35); }
+  .st.ok .sw { background: var(--ok); }
+  .st.no { border-color: rgba(148,163,184,.35); }
+  .st.no .sw { background: var(--muted); }
+  .st.skip { border-color: rgba(251,191,36,.30); }
+  .st.skip .sw { background: var(--warn); }
+  .st-h { font-size: 12px; font-weight: 700; }
+  .st-d { font-size: 11px; color: var(--muted); margin-top: 3px; }
+
+  /* ---------- tables ---------- */
+  .tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  .tbl th { text-align: left; font-size: 10.5px; letter-spacing: .06em; color: var(--faint); font-weight: 700; padding: 6px 6px; border-bottom: 1px solid var(--line); }
+  .tbl td { padding: 8px 6px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  .tbl td:first-child { width: 28%; }
+  .tbl code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--accent); }
+  .tbl .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; }
+
+  /* ---------- menubar menu mock ---------- */
+  .menu {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 6px; display: grid; gap: 2px;
+  }
+  .row {
+    font-size: 11.5px; color: var(--text); padding: 5px 8px; border-radius: 6px;
+  }
+  .row.dim { color: var(--muted); font-size: 11px; }
+  .row.changed { color: var(--accent); border: 1px dashed var(--accent); border-radius: 6px; }
+
+  /* ---------- note ---------- */
+  .note {
+    margin-top: 12px; padding: 10px 12px;
+    border: 1px solid rgba(251,191,36,.30); border-radius: 10px;
+    background: rgba(251,191,36,.06);
+    font-size: 11.5px; color: var(--muted);
+  }
+  .note b { color: var(--warn); font-weight: 650; }
+  .note ul { margin: 6px 0 0 16px; display: grid; gap: 4px; }
+
+  /* ---------- desktop scene + global dialog ---------- */
+  .desktop {
+    position: relative; display: grid; place-items: center;
+    border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+    background: #0a1220; padding: 24px 10px 12px; min-height: 250px;
+  }
+  .dbar {
+    position: absolute; top: 0; left: 0; right: 0; height: 18px;
+    display: flex; align-items: center; gap: 6px;
+    background: #0a0f1b; border-bottom: 1px solid var(--line-soft);
+    padding: 0 8px; font-size: 9px; color: var(--faint);
+  }
+  .dbar .dm { width: 8px; height: 8px; border-radius: 2px; background: var(--accent); flex: none; }
+  .dbar .dspace { flex: 1; }
+  .dwin {
+    grid-area: 1 / 1; width: min(320px, 86%); opacity: .45; min-width: 0;
+    background: rgba(15,23,42,.7); border: 1px solid var(--line-soft);
+    border-radius: 8px; padding: 10px; display: grid; gap: 6px;
+  }
+  .dwin-t { font-size: 11px; color: var(--faint); }
+  .desktop .native-dlg { grid-area: 1 / 1; width: min(320px, 92%); z-index: 2; margin: 0; }
+  .gdialog {
+    grid-area: 1 / 1; z-index: 2; width: min(320px, 92%);
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px; display: grid; gap: 8px;
+    box-shadow: 0 12px 32px rgba(0,0,0,.55);
+  }
+  .gdialog .sheet-t { font-size: 12.5px; }
+  .gdialog .sheet-d { font-size: 11px; }
+
+  /* ---------- phone-width adaptations ---------- */
+  @media (max-width: 560px) {
+    .macbody { flex-direction: column; }
+    .sidebar {
+      width: 100%; border-right: 0; border-bottom: 1px solid var(--line-soft);
+      grid-auto-flow: column; overflow-x: auto; gap: 2px; padding: 6px;
+    }
+    .side-i { border: 1px solid var(--line-soft); }
+    .tbl td:first-child { width: 36%; }
+    .btnrow .btn { flex: 1 1 auto; text-align: center; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="doc-h">
+    <div class="doc-kicker">AI Critic · macOS</div>
+    <h1>启动时一次性授权 — 全局弹窗 Mockup</h1>
+    <div class="doc-sub">
+      第一次启动（或授权被重置/应用被重签之后）只问一次：<b>允许</b> · <b>不允许</b> · <b>稍后再说</b>。
+      之后不再弹系统窗，也不再重复问。记录保存在 <code>~/.ai-critic/tcc-gate.json</code>。
+      <b>弹窗是全局的</b>（独立 <code>NSPanel</code>，浮在所有 App 之上），不依赖主窗口。
+    </div>
+  </div>
+
+  <div class="legend"><span class="sw"></span>虚线框 = 与今天不同的区域</div>
+
+  <!-- 1 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">1</span><h2>整体时序</h2></div>
+    <div class="sec-note">关键：系统弹窗只发生在用户点了「允许…」之后，而且此时访问者是活着的（helper 持有），所以答案会被记住。</div>
+
+    <div class="flow">
+      <div class="step"><span class="n">1</span><div class="b">
+        <div class="t">启动 · 读本地记录（瞬时，零弹窗）</div>
+        <div class="d">读 <code>~/.ai-critic/tcc-gate.json</code> 里的 <code>decision</code>：<code>none</code> / <code>granted</code> / <code>denied</code> / <code>later</code></div>
+      </div></div>
+      <div class="arrow">↓</div>
+      <div class="step"><span class="n">2</span><div class="b">
+        <div class="t">只有 <code>none</code> 才出「权限初始化」全局弹窗</div>
+        <div class="d">一次性；不依赖主窗口——主窗口没开也会出现</div>
+      </div></div>
+      <div class="arrow">↓</div>
+      <div class="step"><span class="n">3</span><div class="b">
+        <div class="t">三选一</div>
+        <div class="d"><b>允许…</b> → 只在这一次发起访问；<b>不允许</b> → 以后不再问、也不碰这些目录；<b>稍后再说</b> → 保持现状</div>
+      </div></div>
+      <div class="arrow">↓</div>
+      <div class="step"><span class="n">4</span><div class="b">
+        <div class="t">允许 → helper 活着 → macOS 弹一次系统确认</div>
+        <div class="d">进程保持 30s，不会像今天那样「弹窗还在、访问者已死」→ 记录不写 → 下次再弹</div>
+      </div></div>
+      <div class="arrow">↓</div>
+      <div class="step"><span class="n">5</span><div class="b">
+        <div class="t">写入结果：<code>granted</code> / <code>denied</code> / <code>failed</code></div>
+        <div class="d">之后启动不再出 sheet，读取不再弹窗</div>
+      </div></div>
+      <div class="arrow">↓</div>
+      <div class="step"><span class="n">6</span><div class="b">
+        <div class="t">重置 / 重签 → 回到第 1 步</div>
+        <div class="d">下次启动发现「记录是 granted 但读取被拒（EPERM）」，或记录缺失，就再问一次</div>
+      </div></div>
+    </div>
+  </section>
+
+  <!-- 2 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">2</span><h2>Before / After · 同一个桌面</h2></div>
+    <div class="sec-note">两边是同一个场景：别的 App 在前台、ai-critic 只在菜单栏、主窗口没打开。左边是今天；右边是现在。</div>
+
+    <div class="pair">
+      <div class="half">
+        <div class="half-cap">Before · 今天</div>
+        <div class="desktop">
+          <div class="dbar"><span class="dm"></span><span class="dspace"></span><span>ai-critic</span></div>
+          <div class="dwin">
+            <div class="dwin-t">Safari — 正在看的东西</div>
+            <div class="skel w85"></div><div class="skel w50"></div><div class="skel w70"></div>
+          </div>
+          <div class="native-dlg">
+            <div class="nd-icon"></div>
+            <div class="nd-t">“ai-critic-macos.app” would like to access data from other apps.</div>
+            <div class="nd-b">Keeping app data separate makes it easier to manage your privacy and security.</div>
+            <div class="nd-btns"><span class="nd-btn">Don’t Allow</span><span class="nd-btn primary">Allow</span></div>
+          </div>
+        </div>
+        <div class="change">系统弹窗直接盖住正在用的 App，每 30 秒一次 <b>✕</b></div>
+      </div>
+
+      <div class="half">
+        <div class="half-cap">After · 现在</div>
+        <div class="desktop">
+          <div class="dbar"><span class="dm"></span><span class="dspace"></span><span>ai-critic</span></div>
+          <div class="dwin">
+            <div class="dwin-t">Safari — 正在看的东西</div>
+            <div class="skel w85"></div><div class="skel w50"></div><div class="skel w70"></div>
+          </div>
+          <div class="gdialog changed">
+            <div class="sheet-k">Permission needed</div>
+            <div class="sheet-t">允许 ai-critic 读取其他 App 的数据？</div>
+            <div class="sheet-d">macOS 需要你确认一次。定下来以后，就不再重复问了。</div>
+          </div>
+        </div>
+        <div class="change"><b>变化：</b>换成 App 自己的全局弹窗（不依赖主窗口）</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">3</span><h2>全局弹窗 · 三选一</h2></div>
+    <div class="sec-note">它不属于主窗口：主窗口关着也会出现。三个选项对应三种明确的后续行为——没有一个是「以后再偷偷弹」。</div>
+
+    <div class="sheet" style="margin:0">
+      <div class="sheet-k">Permission needed</div>
+      <div class="sheet-t">允许 ai-critic 读取其他 App 的数据？</div>
+      <div class="sheet-d">
+        磁盘分析要读下面这些目录。macOS 对其他 App 的数据有门禁，所以要你选一次。
+      </div>
+
+      <div class="dirlist">
+        <span>~/Library/Containers</span>
+        <span>~/Library/Group Containers</span>
+        <span>~/Library/Application Support</span>
+        <span>~/Library/Mail</span>
+        <span>~/Library/Safari</span>
+        <span>~/Library/Messages</span>
+      </div>
+
+      <div class="opt">
+        <div class="opt-i sel">
+          <span class="radio"></span>
+          <div>
+            <div class="opt-t">允许…</div>
+            <div class="opt-d">下一步 macOS 会弹一次系统确认，点 Allow 后不再询问。</div>
+          </div>
+        </div>
+        <div class="opt-i">
+          <span class="radio"></span>
+          <div>
+            <div class="opt-t">不允许</div>
+            <div class="opt-d">以后不再询问；磁盘分析会跳过这些目录（其余功能不受影响）。</div>
+          </div>
+        </div>
+        <div class="opt-i">
+          <span class="radio"></span>
+          <div>
+            <div class="opt-t">稍后再说</div>
+            <div class="opt-d">保持现状：以后程序要访问时，macOS 仍会弹原来的窗口。</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="btnrow">
+        <span class="btn primary">继续</span>
+        <span class="btn ghost">在系统设置中管理…</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">4</span><h2>三种选择之后</h2></div>
+    <div class="sec-note">每一张都是终态——用户以后不用再想这件事。</div>
+
+    <div class="states">
+      <div class="st ok">
+        <div class="st-h"><span class="sw"></span>允许</div>
+        <div class="st-d">系统确认点了 Allow → <code>granted</code>。以后直接读，无弹窗。</div>
+        <div class="st-d">若点了 Don’t Allow → 记为 <code>denied</code>，以后不再问。</div>
+      </div>
+      <div class="st no">
+        <div class="st-h"><span class="sw"></span>不允许</div>
+        <div class="st-d">记为 <code>denied</code>。磁盘分析跳过这 6 个目录，并标注「未授权」。</div>
+        <div class="st-d">以后永不触发系统弹窗。</div>
+      </div>
+      <div class="st skip">
+        <div class="st-h"><span class="sw"></span>稍后再说</div>
+        <div class="st-d">记为 <code>later</code>。下次启动**不再**出这个 sheet。</div>
+        <div class="st-d">真正访问时仍会弹 macOS 系统窗（今天的现状）；可在菜单栏重开本 sheet。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">5</span><h2>等待系统确认（pending）</h2></div>
+    <div class="sec-note">点了「允许…」之后、系统确认还没点之前。helper 正活着等待答案，所以这次不会被丢弃。</div>
+
+    <div class="sheet" style="margin:0">
+      <div class="sheet-k">Permission needed</div>
+      <div class="sheet-t">等待 macOS 确认…</div>
+      <div class="sheet-d">请在系统弹窗里点 <b>Allow</b>。30 秒内没点就视为「稍后再说」。</div>
+      <div class="btnrow"><span class="btn ghost">取消</span></div>
+    </div>
+  </section>
+
+  <!-- 6 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">6</span><h2>重置 / 重签之后 · 重新初始化</h2></div>
+    <div class="sec-note"><code>tccutil reset</code> 或在系统设置里删掉记录、或应用重新签名 → 下次启动再次出现这张 sheet。</div>
+
+    <div class="sheet" style="margin:0">
+      <div class="sheet-k">Permission needed</div>
+      <div class="sheet-t">macOS 的授权记录不在了</div>
+      <div class="sheet-d">
+        可能被 <code>tccutil reset</code> 清掉了，或者应用刚被重新签名。要重新授权吗？
+      </div>
+      <div class="btnrow">
+        <span class="btn primary">重新授权…</span>
+        <span class="btn">不再询问</span>
+        <span class="btn ghost">稍后再说</span>
+      </div>
+      <div class="btnlink">查看哪些目录 →</div>
+    </div>
+  </section>
+
+  <!-- 7 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">7</span><h2>它出现在哪 · 三个场景</h2></div>
+    <div class="sec-note">「全局弹窗」= 独立 NSPanel，不是挂在某个窗口上的 sheet。三个最常见的时刻：</div>
+    <div class="states">
+      <div class="st">
+        <div class="st-h"><span class="sw" style="background:var(--accent)"></span>主窗口从未打开</div>
+        <div class="st-d">菜单栏常驻 App；启动后弹窗直接在屏幕中央出现，不依赖主窗口。</div>
+      </div>
+      <div class="st">
+        <div class="st-h"><span class="sw" style="background:var(--accent)"></span>正在用别的 App（含全屏）</div>
+        <div class="st-d">浮动层级 + <code>canJoinAllSpaces / fullScreenAuxiliary</code>：切 Space、全屏也浮在上面。</div>
+      </div>
+      <div class="st">
+        <div class="st-h"><span class="sw" style="background:var(--accent)"></span>登录后自动</div>
+        <div class="st-d">登录项 / keep-alive 启动 → 启动即读本地记录 → 只有 <code>decision=none</code> 才出。</div>
+      </div>
+    </div>
+    <div class="note" style="border-color:rgba(34,211,238,.30);background:rgba(34,211,238,.05)">
+      <b style="color:var(--accent)">「全局」的边界：</b>它是 App 的顶层窗口（<code>level = .floating</code> + 全 Space / 全屏可见），<b style="color:var(--accent)">不是</b>系统级覆盖层——
+      锁屏、登录窗口、别的用户的会话里看不到；App 没运行时也不会出现。点别处不会自动关闭（用户必须点三选一，或右上角关闭 = 稍后再说）。
+    </div>
+  </section>
+
+  <!-- 8 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">8</span><h2>常驻入口：菜单栏 + 设置</h2></div>
+    <div class="sec-note">任何时候都能重开；不只是在启动那一刻。</div>
+
+    <div class="pair">
+      <div class="half">
+        <div class="half-cap">Menubar</div>
+        <div class="menu">
+          <div class="row"><span>ai-critic</span></div>
+          <div class="row dim">usage 47% · reset 3h</div>
+          <div class="row dim">Server running on :23712</div>
+          <div class="row changed">Other-app data — Not decided…</div>
+          <div class="row dim">Show App</div>
+        </div>
+        <div class="change">新增一行；点击打开同一个 sheet / 设置</div>
+      </div>
+      <div class="half">
+        <div class="half-cap">Settings</div>
+        <div class="macwin">
+          <div class="macbar"><span class="macbtn"></span><span class="macbtn"></span><span class="macbtn"></span><span class="mactitle">Settings</span></div>
+          <div class="pane" style="padding:12px; gap:10px">
+            <div class="pane-h">Settings</div>
+            <div class="skel w50"></div>
+            <div class="sheet changed" style="margin:0; padding:10px">
+              <div class="sheet-t" style="font-size:12px">其他 App 的数据</div>
+              <div class="sheet-d">未授权 · 磁盘分析将跳过 6 个目录</div>
+              <div class="btnrow">
+                <span class="btn">重新检测</span>
+                <span class="btn">重新授权…</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="change">Settings 新增「其他 App 的数据」小节</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 9 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">9</span><h2>状态与分支</h2></div>
+    <div class="sec-note">只有一个状态源：<code>~/.ai-critic/tcc-gate.json</code> 的 <code>decision</code>。macOS 的记录只作为校验。</div>
+
+    <table class="tbl">
+      <thead><tr><th>本地记录</th><th>启动时</th><th>真正读目录时</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>none</code>（首次 / 被重置）</td>
+          <td>出初始化 sheet（一次性）</td>
+          <td>不读；等用户选</td>
+        </tr>
+        <tr>
+          <td><code>granted</code></td>
+          <td>不出</td>
+          <td>直接读；无弹窗</td>
+        </tr>
+        <tr>
+          <td><code>denied</code></td>
+          <td>不出</td>
+          <td>跳过 6 个目录；不弹</td>
+        </tr>
+        <tr>
+          <td><code>later</code></td>
+          <td>不出</td>
+          <td>弹 macOS 系统窗（现状行为）</td>
+        </tr>
+        <tr>
+          <td><code>granted</code> 但读被拒（EPERM 立即返回）</td>
+          <td>下次出「记录不在了」sheet</td>
+          <td>判为被重置 / 重签</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="note">
+      <b>检测的现实：</b>TCC 的授权记录在 <code>/Library/Application Support/com.apple.TCC/TCC.db</code>，SIP 下只能 <code>stat</code>、不能 <code>open</code>——
+      所以 App <b>没法无声地问 macOS「我授权过没有」</b>。能用的只有三种信号：
+      <ul>
+        <li>本地记录（瞬时、零弹窗）——决定要不要出 sheet；</li>
+        <li>读一次目录：成功 = 已授权；<b>毫秒级</b> EPERM = 有拒绝记录；<b>卡住</b> = 系统弹窗正在显示（说明没记录）；</li>
+        <li><code>TCC.db</code> 的 mtime 变化 → 只能提示「记录动过」，不能知道动的是不是自己。</li>
+      </ul>
+      因此「主动检测」做成：<b>读本地记录（零成本）→ 只在用户点「允许…」之后才真正发起一次访问</b>——不制造用户预期外的弹窗。
+    </div>
+  </section>
+
+  <div class="legend" style="margin-top:22px">
+    <span class="sw"></span>授权被重置 → 下次启动再次出现第 6 节；重建/重签后亦然（见下方决策）
+  </div>
+</div>
+</body>
+</html>
