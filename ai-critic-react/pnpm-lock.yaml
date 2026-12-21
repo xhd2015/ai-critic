@@ -12,11 +12,11 @@ importers:
         specifier: ^4.7.0
         version: 4.7.0(monaco-editor@0.55.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@xhd2015/dot-pkgs-react-cmd':
-        specifier: github:xhd2015/dot-pkgs#v0.0.30
-        version: '@xhd2015/dot-pkgs-react-diagrams@https://codeload.github.com/xhd2015/dot-pkgs/tar.gz/7af1a47653ff6a736153dbd8bf95617242966cb2(react-dom@19.2.7(react@19.2.7))(react@19.2.7)'
+        specifier: github:xhd2015/dot-pkgs#v0.0.32
+        version: '@xhd2015/dot-pkgs-react-diagrams@https://codeload.github.com/xhd2015/dot-pkgs/tar.gz/1f8bc0a3331955eea8579cd105e3b22f202e6250(react-dom@19.2.7(react@19.2.7))(react@19.2.7)'
       '@xhd2015/dot-pkgs-react-terminal':
-        specifier: github:xhd2015/dot-pkgs#v0.0.30
-        version: '@xhd2015/dot-pkgs-react-diagrams@https://codeload.github.com/xhd2015/dot-pkgs/tar.gz/7af1a47653ff6a736153dbd8bf95617242966cb2(react-dom@19.2.7(react@19.2.7))(react@19.2.7)'
+        specifier: github:xhd2015/dot-pkgs#v0.0.32
+        version: '@xhd2015/dot-pkgs-react-diagrams@https://codeload.github.com/xhd2015/dot-pkgs/tar.gz/1f8bc0a3331955eea8579cd105e3b22f202e6250(react-dom@19.2.7(react@19.2.7))(react@19.2.7)'
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0
@@ -803,8 +803,8 @@ packages:
     peerDependencies:
       vite: ^4.2.0 || ^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0
 
-  '@xhd2015/dot-pkgs-react-diagrams@https://codeload.github.com/xhd2015/dot-pkgs/tar.gz/7af1a47653ff6a736153dbd8bf95617242966cb2':
-    resolution: {gitHosted: true, integrity: sha512-tSt9sM/8fgb6GazpCtU5i25PaogpfuXf1ou/U9OXT8ypb4xixcsXdrRb5lAaQygy67t/GLqQtqfWgOqAkQTrDQ==, tarball: https://codeload.github.com/xhd2015/dot-pkgs/tar.gz/7af1a47653ff6a736153dbd8bf95617242966cb2}
+  '@xhd2015/dot-pkgs-react-diagrams@https://codeload.github.com/xhd2015/dot-pkgs/tar.gz/1f8bc0a3331955eea8579cd105e3b22f202e6250':
+    resolution: {gitHosted: true, integrity: sha512-625puCMKI0DTG5badz+j4hOwa93DtITSkQhHunQnZQPxGH1RY5AuB9VQsbKhOB8HvS7DsRH9dK6srBNd0RIyPA==, tarball: https://codeload.github.com/xhd2015/dot-pkgs/tar.gz/1f8bc0a3331955eea8579cd105e3b22f202e6250}
     version: 0.0.24
     peerDependencies:
       react: '>=18'
@@ -2892,7 +2892,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@xhd2015/dot-pkgs-react-diagrams@https://codeload.github.com/xhd2015/dot-pkgs/tar.gz/7af1a47653ff6a736153dbd8bf95617242966cb2(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
+  '@xhd2015/dot-pkgs-react-diagrams@https://codeload.github.com/xhd2015/dot-pkgs/tar.gz/1f8bc0a3331955eea8579cd105e3b22f202e6250(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
     dependencies:
       '@dagrejs/dagre': 3.1.5
       '@maxgraph/core': 0.25.3
