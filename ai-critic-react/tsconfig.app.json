@@ -23,6 +23,15 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true,
     "noUncheckedSideEffectImports": true
+    ,
+    "paths": {
+      "@xhd2015/dot-pkgs-react-cmd": [
+        "./node_modules/@xhd2015/dot-pkgs-react-cmd/react/cmd/src/index.ts"
+      ],
+      "@xhd2015/dot-pkgs-react-terminal": [
+        "./node_modules/@xhd2015/dot-pkgs-react-terminal/react/terminal/src/index.ts"
+      ]
+    }
   },
   "include": ["src"]
 }

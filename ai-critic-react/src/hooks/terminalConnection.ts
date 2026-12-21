@@ -139,6 +139,16 @@ export class TerminalConnection {
     }
 
     dispose() {
+        // Unmounting a Terminal pane (for example when switching to the Cmd
+        // workspace) must not reap the shell: tell ptywrap to keep the child
+        // and release the writer claim. Explicit tab close still uses DELETE.
+        if (this.socket?.readyState === 1) {
+            try {
+                this.socket.send(JSON.stringify({ type: 'detach_keep' }));
+            } catch {
+                // Socket closed between the check and send; close below cleans up.
+            }
+        }
         this.disposed = true;
         this.clearTimers();
         this.invalidateSocket();

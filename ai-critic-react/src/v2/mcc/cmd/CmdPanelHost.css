@@ -1,0 +1,20 @@
+/* ai-critic is always dark; pin color-scheme so light-dark() resolves dark. */
+.dotcmd.cmd-panel-host {
+    color-scheme: dark;
+    --dotcmd-surface: #0f172a;
+    --dotcmd-sunken: #111a29;
+    --dotcmd-border: #263247;
+    --dotcmd-border-strong: #334155;
+    --dotcmd-ink: #f1f5f9;
+    --dotcmd-ink-2: #94a3b8;
+    --dotcmd-ink-3: #64748b;
+    --dotcmd-accent: #60a5fa;
+    --dotcmd-hover: rgba(255, 255, 255, 0.06);
+    --dotcmd-status-error: #ef4444;
+    --dotcmd-success-bg: rgba(34, 197, 94, 0.12);
+    --dotcmd-r-sm: 6px;
+    --dotcmd-r-md: 8px;
+    --dotcmd-fs-11: 11px;
+    --dotcmd-fs-12: 12px;
+    --dotcmd-fs-13: 13px;
+}

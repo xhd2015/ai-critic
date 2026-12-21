@@ -33,6 +33,7 @@ import (
 	serverappmon "github.com/xhd2015/ai-critic/server/appmon"
 	"github.com/xhd2015/ai-critic/server/auth"
 	"github.com/xhd2015/ai-critic/server/bookmarks"
+	"github.com/xhd2015/ai-critic/server/cmdapi"
 	"github.com/xhd2015/ai-critic/server/browser"
 	"github.com/xhd2015/ai-critic/server/checkpoint"
 	cloudflareSettings "github.com/xhd2015/ai-critic/server/cloudflare"
@@ -602,6 +603,8 @@ func RegisterAPI(mux *http.ServeMux) error {
 
 	// terminal API
 	terminal.RegisterAPI(mux)
+	// Cmd tab API (shared dot-pkgs terminal/cmd engine + http adapter)
+	cmdapi.RegisterAPI(mux)
 	gitp2p.RegisterAPI(mux)
 	proxyconfig.RegisterAPI(mux)
 

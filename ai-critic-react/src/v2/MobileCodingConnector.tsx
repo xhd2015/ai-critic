@@ -24,9 +24,8 @@ import { ActivityIcon } from '../pure-view/icons/ActivityIcon';
 import { UploadIcon } from '../pure-view/icons/UploadIcon';
 import { NavButton } from '../pure-view/buttons/NavButton';
 import { ProjectDropdown } from './mcc/ProjectDropdown';
-import { TerminalManager } from './mcc/terminal/TerminalManager';
+import { TerminalWorkbench } from './mcc/cmd/TerminalWorkbench';
 import type { TerminalManagerHandle } from './mcc/terminal/TerminalManager';
-import { fetchTerminalSessions } from '../api/terminal';
 import { WorktreeProvider, useWorktreeContext } from '../hooks/project/WorktreeContext';
 import { useWorktreeRoute } from '../hooks/project/useWorktreeRoute';
 import { listWorktrees } from '../api/review';
@@ -302,11 +301,10 @@ function MobileCodingConnectorInner() {
                             overflow: 'hidden'
                         }}
                     >
-                        <TerminalManager 
-                            ref={terminalManagerRef} 
+                        <TerminalWorkbench
+                            ref={terminalManagerRef}
                             isVisible={activeTab === NavTabs.Terminal}
-                            loadSessions={fetchTerminalSessions}
-                            defaultCwd={resolvedProjectDir}
+                            dir={resolvedProjectDir || ''}
                         />
                     </div>
                     {/* Other tab content — not rendered when terminal tab is active

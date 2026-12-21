@@ -1,0 +1,94 @@
+.ai-cmd-workspace {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    width: 100%;
+    min-height: 0;
+    background: #0f172a;
+    color: #f1f5f9;
+}
+
+.ai-cmd-header {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 8px 10px;
+    background: #1e293b;
+    border-bottom: 1px solid #334155;
+}
+
+.ai-cmd-tabs {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+.ai-cmd-tabs::-webkit-scrollbar { display: none; }
+
+.ai-cmd-tab {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    background: #334155;
+    color: #cbd5e1;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.ai-cmd-tab.active { background: #475569; color: #fff; }
+.ai-cmd-tab-name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+
+.ai-cmd-tab-close {
+    border: 0;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 13px;
+    line-height: 1;
+    padding: 0 1px;
+    cursor: pointer;
+}
+.ai-cmd-tab-close:hover { color: #ef4444; }
+
+.ai-cmd-tab-add {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    border: 1px dashed #475569;
+    border-radius: 6px;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+}
+.ai-cmd-tab-add:hover { border-color: #60a5fa; color: #60a5fa; }
+
+.ai-cmd-terminal-btn {
+    flex: none;
+    padding: 4px 8px;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.ai-cmd-terminal-btn:hover { background: #334155; color: #f1f5f9; border-color: #60a5fa; }
+
+.ai-cmd-panes {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+}

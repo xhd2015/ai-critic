@@ -19,6 +19,8 @@ interface TerminalManagerProps {
     loadSessions: () => Promise<Array<{ id: string; name: string; cwd?: string }>>;
     /** Default working directory for new terminal tabs. */
     defaultCwd?: string;
+    /** Opens the dedicated Cmd workspace; absent hides the Cmd button. */
+    onOpenCmd?: () => void;
 }
 
 export interface TerminalManagerHandle {
@@ -30,7 +32,7 @@ export interface TerminalManagerHandle {
     fitActive: () => void;
 }
 
-export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManagerProps>(function TerminalManager({ isVisible, loadSessions, defaultCwd }, ref) {
+export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManagerProps>(function TerminalManager({ isVisible, loadSessions, defaultCwd, onOpenCmd }, ref) {
     const { projectDir: resolvedProjectDir } = useProjectDir();
     const [zenMode, setZenMode] = useState(false);
     const [searchParams] = useSearchParams();
@@ -80,6 +82,9 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
     const activeConnected = activeState === 'connected';
     const statusText = { connecting: 'Connecting', connected: 'Connected', reconnecting: 'Reconnecting', exited: 'Exited', unavailable: 'Unavailable' }[activeState];
     const retryable = activeState === 'connecting' || activeState === 'reconnecting';
+    const cmdButton = onOpenCmd ? (
+        <button type="button" className="terminal-cmd-btn" onClick={onOpenCmd}>Cmd</button>
+    ) : null;
 
     // Store refs to terminal instances for imperative fit calls
     const terminalRefsMap = useRef<Record<string, TerminalInstanceHandle | null>>({});
@@ -135,6 +140,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
                         <span className="status-dot">○</span>
                         <span className="status-text">Loading</span>
                     </div>
+                    {cmdButton}
                 </div>
             </div>
         );
@@ -157,6 +163,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
                         <span className="status-dot">○</span>
                         <span className="status-text">{loadState === 'failed' ? 'Unavailable' : 'No terminals'}</span>
                     </div>
+                    {cmdButton}
                 </div>
                 <TerminalEmptyState
                     failed={loadState === 'failed'}
@@ -223,6 +230,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
                 >
                     {zenMode ? 'Exit Zen' : 'Zen'}
                 </button>
+                {cmdButton}
             </div>
             {selectionNotice && <div role="status" className="terminal-selection-notice">{selectionNotice}</div>}
             <div className="terminal-instances-container">

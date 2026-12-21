@@ -120,6 +120,15 @@ test('cleanup cancels retries and never sends destructive close codes', t => {
     assert.equal(h.sockets.length, 1);
 });
 
+test('dispose detaches with detach_keep instead of reaping the shell', t => {
+    const h = setup(t);
+    h.ready(h.sockets[0]);
+    h.sockets[0].sent.length = 0;
+    h.conn.dispose();
+    assert.deepEqual(h.sockets[0].sent, ['{"type":"detach_keep"}']);
+    assert.equal(h.sockets[0].readyState, 3);
+});
+
 test('resume bursts before session handshake cannot spawn duplicate shells', t => {
     const h = setup(t);
     h.conn.reconnect();
