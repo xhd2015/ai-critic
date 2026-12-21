@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TCC 授权弹窗 · 排版修复 Mockup</title>
+<style>
+  :root {
+    --bg: #f2f2f5;
+    --ink: #1d1d1f;
+    --muted: #6e6e73;
+    --faint: #86868b;
+    --line: #d6d6db;
+    --line-soft: #e6e6ea;
+    --card: #ffffff;
+    --blue: #0a66ff;
+    --accent: #0a66ff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+    padding: 16px 12px 56px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+
+  /* ---------- page header ---------- */
+  .doc-kicker { font-size: 11px; letter-spacing: .22em; font-weight: 700; color: var(--accent); text-transform: uppercase; }
+  h1 { font-size: 20px; line-height: 1.35; margin-top: 4px; font-weight: 750; }
+  .doc-sub { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+  .doc-sub code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--accent); }
+  .legend {
+    display: flex; align-items: center; gap: 8px;
+    margin: 16px 0 4px; padding: 8px 10px;
+    border: 1px dashed #98a0ad; border-radius: 8px;
+    font-size: 11.5px; color: var(--muted); background: rgba(152,160,173,.10);
+  }
+  .legend .sw { flex: none; width: 22px; height: 14px; border: 1px dashed var(--accent); border-radius: 3px; }
+
+  /* ---------- section ---------- */
+  section { margin-top: 28px; }
+  .sec-h { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .sec-n {
+    flex: none; width: 20px; height: 20px; border-radius: 6px;
+    background: rgba(10,102,255,.12); color: var(--accent);
+    font-size: 11px; font-weight: 750;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  h2 { font-size: 14px; font-weight: 750; letter-spacing: .01em; }
+  .sec-note { font-size: 11.5px; color: var(--faint); margin: 6px 0 12px; }
+
+  /* ---------- pair ---------- */
+  .pair { display: grid; gap: 16px; }
+  @media (min-width: 760px) { .pair { grid-template-columns: 1fr 1fr; } }
+  .half { min-width: 0; }
+  .half-cap { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); margin-bottom: 6px; }
+  .change { font-size: 11.5px; color: var(--muted); margin-top: 6px; }
+  .change b { color: var(--accent); font-weight: 650; }
+
+  /* ---------- macOS window mock ---------- */
+  .mac {
+    width: 100%; max-width: 440px; margin: 0 auto;
+    background: var(--card);
+    border: 1px solid #cfcfd4; border-radius: 12px;
+    box-shadow: 0 14px 40px rgba(0, 0, 0, .16);
+    overflow: hidden;
+  }
+  .tbar {
+    position: relative; display: flex; align-items: center;
+    height: 30px; padding: 0 10px;
+    background: linear-gradient(#f8f8f9, #ececef);
+    border-bottom: 1px solid var(--line);
+  }
+  .tl { width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; flex: none; background: #d9d9de; }
+  .tl.red { background: #ff5f57; }
+  .tt {
+    position: absolute; left: 0; right: 0; text-align: center;
+    font-size: 12.5px; font-weight: 600; color: #2b2b30; pointer-events: none;
+  }
+  .body { padding: 16px 20px 14px; }
+  .h { font-size: 17px; font-weight: 700; line-height: 1.3; }
+  .sub { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .cap { font-size: 11.5px; color: var(--faint); }
+  .kicker { font-size: 11px; font-weight: 700; color: var(--faint); margin-bottom: 8px; }
+
+  /* ---------- BEFORE reproduction: clipped bordered buttons ---------- */
+  .bbtn {
+    margin-top: 10px; height: 30px; padding: 0 10px;
+    display: flex; align-items: center;
+    border: 1px solid #d2d2d7; border-radius: 7px; background: #fff;
+    font-size: 13px; font-weight: 600;
+  }
+  /* the bordered style only pays for one line: the caption is cut off */
+  .bclip { max-height: 9px; overflow: hidden; margin: 2px 0 0 2px; font-size: 11.5px; color: var(--muted); }
+
+  /* ---------- AFTER ---------- */
+  .changed { outline: 2px dashed var(--accent); outline-offset: 4px; border-radius: 10px; }
+  .dirbox {
+    margin-top: 12px; padding: 9px 11px;
+    background: #f7f7f9; border: 1px solid var(--line-soft); border-radius: 8px;
+  }
+  .dirgrid {
+    display: grid; grid-template-columns: 1fr; gap: 1px 14px; margin-top: 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; color: var(--muted);
+  }
+  @media (min-width: 480px) { .dirgrid { grid-template-columns: 1fr 1fr; } }
+
+  .choices { margin-top: 12px; display: grid; gap: 8px; }
+  .choice {
+    display: grid; gap: 2px; padding: 9px 12px;
+    border: 1px solid #d9d9de; border-radius: 9px; background: #fff;
+  }
+  .choice.on { border-color: var(--accent); background: rgba(10,102,255,.04); }
+  .ct { font-size: 13px; font-weight: 650; }
+  .cd { font-size: 11.5px; color: var(--muted); }
+
+  .footer {
+    display: flex; justify-content: flex-end;
+    margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line-soft);
+  }
+  .link { font-size: 12px; color: var(--blue); }
+
+  /* ---------- table ---------- */
+  .tbl { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  .tbl th { text-align: left; font-size: 10.5px; letter-spacing: .06em; color: var(--faint); font-weight: 700; padding: 6px; border-bottom: 1px solid var(--line); }
+  .tbl td { padding: 8px 6px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  .tbl td:first-child { width: 26%; }
+  .tbl code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: var(--accent); }
+  .tbl .num { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  /* ---------- note ---------- */
+  .note {
+    margin-top: 12px; padding: 10px 12px;
+    border: 1px solid rgba(10,102,255,.25); border-radius: 10px;
+    background: rgba(10,102,255,.05);
+    font-size: 11.5px; color: var(--muted);
+  }
+  .note b { color: var(--accent); font-weight: 650; }
+  .note ul { margin: 6px 0 0 16px; display: grid; gap: 4px; }
+
+  /* ---------- narrow phone ---------- */
+  @media (max-width: 480px) {
+    .body { padding: 14px 14px 12px; }
+    .h { font-size: 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="doc-h">
+    <div class="doc-kicker">AI Critic · macOS</div>
+    <h1>授权弹窗排版修复 — Mockup</h1>
+    <div class="doc-sub">
+      问题：窗口固定 430×400，而内容的自然高度更大；SwiftUI 把 VStack 压缩，并把 <code>.bordered</code> 按钮的第二行 label 截掉。
+      方案：按内容自适应高度 + 选项改成整行卡片；去掉标题栏与正文重复的 “Permission needed”。
+    </div>
+  </div>
+
+  <div class="legend"><span class="sw"></span>虚线框 = 与现状不同的区域</div>
+
+  <!-- 1 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">1</span><h2>为什么错乱 · 四个直接原因</h2></div>
+    <div class="sec-note">每一条都能在 <code>TCCGateDialog.swift</code> 指到行号；截图里看到的裁切、重复都由此而来。</div>
+
+    <table class="tbl">
+      <thead><tr><th>位置</th><th>代码</th><th>后果</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>面板尺寸</td>
+          <td><code>TCCGateDialog.swift:52</code><br>contentRect 430 × <span class="num">400</span></td>
+          <td>固定高 400 &lt; 内容自然高（约 540）→ SwiftUI 压缩每个子视图</td>
+        </tr>
+        <tr>
+          <td>视图约束</td>
+          <td><code>:121</code> <code>.frame(width: 430)</code>（无高度）</td>
+          <td>根 VStack 按 400 的 proposal 排版，多行文本互相挤压</td>
+        </tr>
+        <tr>
+          <td>选项按钮</td>
+          <td><code>:174</code> <code>.buttonStyle(.bordered)</code> 包着两行 label</td>
+          <td>AppKit 按钮高度固定 → 标题可见、说明那一行被裁掉，还溢出到框外</td>
+        </tr>
+        <tr>
+          <td>标题</td>
+          <td><code>:57</code> <code>panel.title = "Permission needed"</code><br><code>:96</code> 正文再写一遍</td>
+          <td>标题栏和正文重复出现同一个 “Permission needed”</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- 2 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">2</span><h2>Before / After · 整窗</h2></div>
+    <div class="sec-note">下面是同一个弹窗、同一套文案和目录。左边就是截图里的状态。</div>
+
+    <div class="pair">
+      <div class="half">
+        <div class="half-cap">Before · 现在</div>
+        <div class="mac">
+          <div class="tbar"><span class="tl red"></span><span class="tl"></span><span class="tl"></span><span class="tt">Permission needed</span></div>
+          <div class="body">
+            <div class="kicker">Permission needed</div>
+            <div class="h">Allow ai-critic to read other apps' data?</div>
+            <div class="sub">macOS will ask you to confirm once. Once you decide, it won't ask you again.</div>
+            <div class="cap" style="margin-top:12px">These folders are gated by macOS:</div>
+            <div style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#6e6e73;line-height:1.65">
+              ~/Library/Containers<br>~/Library/Group Containers<br>~/Library/Application Support<br>~/Library/Mail<br>~/Library/Safari<br>~/Library/Messages
+            </div>
+            <div class="bbtn">Allow…</div>
+            <div class="bclip">macOS will ask once. Allow, and it won't ask again.</div>
+            <div class="bbtn">Don't allow</div>
+            <div class="bclip">Never ask again; the disk scan skips these folders.</div>
+            <div class="bbtn">Later</div>
+            <div class="bclip">Keep the current behaviour: macOS still asks when an app needs the data.</div>
+            <div class="footer"><span class="link">Manage in System Settings…</span></div>
+          </div>
+        </div>
+        <div class="change">标题重复；三个选项的说明被裁掉 <b>✕</b></div>
+      </div>
+
+      <div class="half">
+        <div class="half-cap">After · 方案</div>
+        <div class="mac">
+          <div class="tbar"><span class="tl red"></span><span class="tl"></span><span class="tl"></span><span class="tt">Permission needed</span></div>
+          <div class="body changed">
+            <div class="h">Allow ai-critic to read other apps' data?</div>
+            <div class="sub">macOS will ask you to confirm once. Once you decide, it won't ask you again.</div>
+            <div class="dirbox">
+              <div class="cap">These folders are gated by macOS:</div>
+              <div class="dirgrid">
+                <span>~/Library/Containers</span>
+                <span>~/Library/Group Containers</span>
+                <span>~/Library/Application Support</span>
+                <span>~/Library/Mail</span>
+                <span>~/Library/Safari</span>
+                <span>~/Library/Messages</span>
+              </div>
+            </div>
+            <div class="choices">
+              <div class="choice on">
+                <div class="ct">Allow…</div>
+                <div class="cd">macOS will ask once. Allow, and it won't ask again.</div>
+              </div>
+              <div class="choice">
+                <div class="ct">Don't allow</div>
+                <div class="cd">Never ask again; the disk scan skips these folders.</div>
+              </div>
+              <div class="choice">
+                <div class="ct">Later</div>
+                <div class="cd">Keep the current behaviour: macOS still asks when an app needs the data.</div>
+              </div>
+            </div>
+            <div class="footer"><span class="link">Manage in System Settings…</span></div>
+          </div>
+        </div>
+        <div class="change"><b>变化：</b>按内容自适应高度；正文去掉重复标题；选项由裁切的原生按钮改为整行卡片</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">3</span><h2>Before / After · 选项行（放大）</h2></div>
+    <div class="sec-note">这是错得最明显的那块：说明文字其实存在，只是被原生按钮的固定高度裁掉了。</div>
+
+    <div class="pair">
+      <div class="half">
+        <div class="half-cap">Before</div>
+        <div style="max-width:440px;margin:0 auto">
+          <div class="bbtn" style="margin-top:0">Allow…</div>
+          <div class="bclip">macOS will ask once. Allow, and it won't ask again.</div>
+          <div class="bbtn">Don't allow</div>
+          <div class="bclip">Never ask again; the disk scan skips these folders.</div>
+        </div>
+        <div class="change">一行标题 + 一行被腰斩的说明 <b>✕</b></div>
+      </div>
+
+      <div class="half">
+        <div class="half-cap">After</div>
+        <div style="max-width:440px;margin:0 auto" class="changed">
+          <div class="choices" style="margin-top:0">
+            <div class="choice on">
+              <div class="ct">Allow…</div>
+              <div class="cd">macOS will ask once. Allow, and it won't ask again.</div>
+            </div>
+            <div class="choice">
+              <div class="ct">Don't allow</div>
+              <div class="cd">Never ask again; the disk scan skips these folders.</div>
+            </div>
+          </div>
+        </div>
+        <div class="change"><b>变化：</b>整行可点（标题+说明同属一个圆角卡片），不再是两行 label 塞进 bordered 按钮</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">4</span><h2>其它状态沿用同一套尺寸</h2></div>
+    <div class="sec-note">下方不会因为换状态而撑破或重叠。</div>
+
+    <div class="pair">
+      <div class="half">
+        <div class="half-cap">Waiting for macOS…（authorize 进行中）</div>
+        <div class="mac">
+          <div class="tbar"><span class="tl red"></span><span class="tl"></span><span class="tl"></span><span class="tt">Permission needed</span></div>
+          <div class="body">
+            <div class="h">Allow ai-critic to read other apps' data?</div>
+            <div class="sub">Click Allow in the system dialog. If you don't answer within 30 seconds, we treat it as Later.</div>
+            <div class="footer"><span class="link">Manage in System Settings…</span></div>
+          </div>
+        </div>
+        <div class="change">同一机制：内容多高，窗口就多高</div>
+      </div>
+
+      <div class="half">
+        <div class="half-cap">长副标题（两行）</div>
+        <div class="mac">
+          <div class="tbar"><span class="tl red"></span><span class="tl"></span><span class="tl"></span><span class="tt">Permission needed</span></div>
+          <div class="body">
+            <div class="h">Allow ai-critic to read other apps' data?</div>
+            <div class="sub">macOS will ask you to confirm once. Once you decide, it won't ask you again. If the record disappears later, this dialog comes back on the next launch.</div>
+            <div class="choices" style="margin-top:12px">
+              <div class="choice on"><div class="ct">Allow…</div><div class="cd">macOS will ask once. Allow, and it won't ask again.</div></div>
+            </div>
+            <div class="footer"><span class="link">Manage in System Settings…</span></div>
+          </div>
+        </div>
+        <div class="change">长文案自动换行 → 面板跟着长高</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">5</span><h2>规格（给实现时对齐）</h2></div>
+
+    <table class="tbl">
+      <thead><tr><th>项</th><th>Before</th><th>After</th></tr></thead>
+      <tbody>
+        <tr><td>面板尺寸</td><td>固定 430×400</td><td>宽 440，高 = <code>host.fittingSize.height</code>（约 470–520，随内容变）</td></tr>
+        <tr><td>正文重复标题</td><td><code>Text("Permission needed")</code></td><td>删除（只保留窗口标题栏）</td></tr>
+        <tr><td>内边距</td><td>18</td><td>左右 20 / 上 16 / 下 14</td></tr>
+        <tr><td>标题</td><td><code>.headline</code> 17 semi</td><td>17 半粗，可两行</td></tr>
+        <tr><td>副标题</td><td>callout 13</td><td>13 次要色</td></tr>
+        <tr><td>目录</td><td>6 行单列堆叠</td><td>灰底圆角 box，等宽 11，≥480 视口两列</td></tr>
+        <tr><td>选项</td><td><code>.bordered</code> 按钮（两行被裁）</td><td>整行卡片：内边距 9×12、圆角 9、标题 13 半粗 + 说明 11.5 次要、行距 8</td></tr>
+        <tr><td>底栏</td><td>分割线 + 右对齐 link</td><td>不变</td></tr>
+      </tbody>
+    </table>
+
+    <div class="note">
+      <b>关键点：</b>不要给 NSPanel 写死 height；给 SwiftUI 根视图 <code>.frame(width: 440)</code> 后测量 <code>NSHostingView.fittingSize</code>，
+      再 <code>panel.setContentSize</code>。多行文本加 <code>.fixedSize(horizontal: false, vertical: true)</code>，
+      选项行用 <code>Button(action:)</code> + <code>.buttonStyle(.plain)</code> + <code>.contentShape(Rectangle())</code>，自己画边框（原生 bordered 样式不接受两行 label）。
+    </div>
+  </section>
+
+  <div class="legend" style="margin-top:22px">
+    <span class="sw"></span>虚线框 = 与现状不同的区域；正文文案全部照抄现有 <code>TCCGateFormatter</code>，没有新增/删改一句
+  </div>
+</div>
+</body>
+</html>
