@@ -10,8 +10,12 @@ export interface DiagnosticsData {
     checks: DiagnosticCheck[];
 }
 
-export async function fetchDiagnostics(): Promise<DiagnosticsData> {
-    const resp = await fetch('/api/ports/diagnostics');
+/** Cloudflare probe results. The server caches the probe for 30s because it
+ * spawns cloudflared three times (~0.6-1.2s); pass `refresh` from an explicit
+ * user action so a manual refresh never shows a stale reading. */
+export async function fetchDiagnostics(opts: { refresh?: boolean } = {}): Promise<DiagnosticsData> {
+    const query = opts.refresh ? '?refresh=1' : '';
+    const resp = await fetch(`/api/ports/diagnostics${query}`);
     return resp.json();
 }
 

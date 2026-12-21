@@ -19,7 +19,9 @@ export interface V2ContextValue {
     localPorts: UseLocalPortsReturn;
     diagnostics: DiagnosticsData | null;
     diagnosticsLoading: boolean;
-    refreshDiagnostics: () => void;
+    /** Probe cloudflare diagnostics. Pass `{ refresh: true }` from a user action
+     * so the server bypasses its 30s cache. */
+    refreshDiagnostics: (opts?: { refresh?: boolean }) => void;
     agents: AgentDef[];
     agentsLoading: boolean;
     refreshAgents: () => void;

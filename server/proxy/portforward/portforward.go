@@ -967,7 +967,60 @@ type diagnosticsResponse struct {
 	Checks  []diagnosticCheck `json:"checks"`
 }
 
-func handleDiagnostics(w http.ResponseWriter, _ *http.Request) {
+// diagnosticsTTL bounds how long a probe result is reused. Every field it
+// reports is a machine-level fact (config, whether cloudflared is installed,
+// whether it is authenticated, the tunnel list), none of which changes within
+// seconds. The probe spawns `cloudflared --version`, `tunnel list` and
+// `tunnel info`, measured at 0.6-1.2s — far longer than the page that reads it
+// takes to render, so uncached calls make the caller wait for nothing.
+const diagnosticsTTL = 30 * time.Second
+
+var (
+	diagnosticsMu     sync.Mutex
+	diagnosticsAt     time.Time
+	diagnosticsCached *diagnosticsResponse
+	// diagnosticsNow and diagnosticsProbe are test seams for TTL expiry and for
+	// counting how many real probes a sequence of requests triggers.
+	diagnosticsNow   = time.Now
+	diagnosticsProbe = probeDiagnostics
+)
+
+// handleDiagnostics serves the cached probe result, or probes when the cache is
+// cold or the caller asks for a fresh reading with ?refresh=1.
+func handleDiagnostics(w http.ResponseWriter, r *http.Request) {
+	force := r.URL.Query().Get("refresh") == "1"
+	resp := diagnosticsSnapshot(force)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(resp)
+}
+
+// diagnosticsSnapshot returns the cached document, probing at most once per TTL
+// per process. The lock is held across the probe so concurrent callers share one
+// spawn instead of racing.
+func diagnosticsSnapshot(force bool) *diagnosticsResponse {
+	diagnosticsMu.Lock()
+	defer diagnosticsMu.Unlock()
+	now := diagnosticsNow()
+	if !force && diagnosticsCached != nil && now.Sub(diagnosticsAt) < diagnosticsTTL {
+		return diagnosticsCached
+	}
+	resp := diagnosticsProbe()
+	diagnosticsAt = now
+	diagnosticsCached = &resp
+	return &resp
+}
+
+// resetDiagnosticsCache drops the cached probe (tests only).
+func resetDiagnosticsCache() {
+	diagnosticsMu.Lock()
+	defer diagnosticsMu.Unlock()
+	diagnosticsCached = nil
+	diagnosticsAt = time.Time{}
+}
+
+// probeDiagnostics runs the real cloudflare checks. This is the expensive path:
+// prefer diagnosticsSnapshot.
+func probeDiagnostics() diagnosticsResponse {
 	var checks []diagnosticCheck
 	overall := "ok"
 
@@ -1177,12 +1230,10 @@ func handleDiagnostics(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 
-	resp := diagnosticsResponse{
+	return diagnosticsResponse{
 		Overall: overall,
 		Checks:  checks,
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(resp)
 }
 
 // --- Tunnel Groups API ---

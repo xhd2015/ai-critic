@@ -1,9 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ensureTunnel } from '../../api/ports';
 import { useV2Context } from '../V2Context';
 
 export function CloudflareInlineDiagnostics() {
     const { diagnostics: data, diagnosticsLoading: loading, refreshDiagnostics } = useV2Context();
+
+    // Probe when this banner mounts (it only appears on the ports page). The
+    // root layout used to fire this for every route, so opening an unrelated
+    // page paid cloudflared's spawn cost.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    useEffect(() => { refreshDiagnostics(); }, []);
     const [expanded, setExpanded] = useState(false);
     const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({});
     const [actionResults, setActionResults] = useState<Record<string, { ok: boolean; message: string }>>({});
@@ -80,7 +86,7 @@ export function CloudflareInlineDiagnostics() {
                             )}
                         </div>
                     ))}
-                    <button className="mcc-diag-refresh" onClick={refreshDiagnostics} disabled={loading}>
+                    <button className="mcc-diag-refresh" onClick={() => refreshDiagnostics({ refresh: true })} disabled={loading}>
                         {loading ? 'Refreshing...' : 'Refresh'}
                     </button>
                 </div>

@@ -86,20 +86,20 @@ export function V2Provider({ children }: { children: React.ReactNode }) {
     // Local listening ports (SSE stream, persists across tab switches)
     const localPortsState = useLocalPorts();
 
-    // Cloudflare diagnostics (fetched once, persists across tab switches)
+    // Cloudflare diagnostics (fetched on demand, persists across tab switches).
+    // The probe spawns cloudflared three times (~0.6-1.2s) and nothing in the
+    // root layout reads it, so fetching on mount made every page wait for work
+    // it never showed. The two consumers (CloudflareDiagnosticsView and
+    // CloudflareInlineDiagnostics) request it when they mount instead.
     const [diagnostics, setDiagnostics] = useState<DiagnosticsData | null>(null);
-    const [diagnosticsLoading, setDiagnosticsLoading] = useState(true);
+    const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
 
-    const refreshDiagnostics = () => {
+    const refreshDiagnostics = (opts: { refresh?: boolean } = {}) => {
         setDiagnosticsLoading(true);
-        apiFetchDiagnostics()
+        apiFetchDiagnostics(opts)
             .then(d => { setDiagnostics(d); setDiagnosticsLoading(false); })
             .catch(() => setDiagnosticsLoading(false));
     };
-
-    useEffect(() => {
-        refreshDiagnostics();
-    }, []);
 
     // Agent state (lifted up to persist across tab switches)
     const [agents, setAgents] = useState<AgentDef[]>([]);

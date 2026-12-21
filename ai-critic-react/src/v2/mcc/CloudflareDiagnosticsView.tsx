@@ -1,7 +1,13 @@
+import { useEffect } from 'react';
 import { useV2Context } from '../V2Context';
 
 export function CloudflareDiagnosticsView({ onBack }: { onBack: () => void }) {
     const { diagnostics: data, diagnosticsLoading: loading, refreshDiagnostics } = useV2Context();
+
+    // Probe when this page opens, not from the root layout: the request spawns
+    // cloudflared three times and no other page shows the result.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    useEffect(() => { refreshDiagnostics(); }, []);
 
     const statusColors: Record<string, string> = {
         ok: '#22c55e',
@@ -48,7 +54,7 @@ export function CloudflareDiagnosticsView({ onBack }: { onBack: () => void }) {
                             </div>
                         ))}
                     </div>
-                    <button className="mcc-diag-refresh" onClick={refreshDiagnostics}>
+                    <button className="mcc-diag-refresh" onClick={() => refreshDiagnostics({ refresh: true })}>
                         Refresh
                     </button>
                 </>
