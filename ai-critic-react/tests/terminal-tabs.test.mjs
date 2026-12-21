@@ -9,6 +9,7 @@ import {
     mergeRestoredTabs,
     pickActiveAfterLoad,
     planTerminalAttach,
+    appendMountedTabId,
 } from '../src/hooks/terminalTabsCore.ts';
 
 // ---- fetch harness -------------------------------------------------------
@@ -140,6 +141,55 @@ test('closeTab path still issues an explicit DELETE', async () => {
     await deleteTerminalSession('session-9');
     assert.equal(calls[0].method, 'DELETE');
     assert.match(calls[0].url, /\/api\/terminal\/sessions\?id=session-9$/);
+});
+
+// ---- only a shown tab dials ---------------------------------------------
+//
+// Four listed sessions used to mean four WebSockets and 763 KiB of replay for
+// a visit that names one. The gate is "has this tab ever been active", which
+// must grow monotonically: shrinking it would reconnect and re-replay a tab
+// the user just left, dropping its scrollback.
+
+test('the first active tab is the only one mounted', () => {
+    const mounted = appendMountedTabId([], 'term-session-2');
+    assert.deepEqual(mounted, ['term-session-2']);
+    assert.equal(mounted.length, 1);
+});
+
+test('re-activating the active tab returns the same array reference', () => {
+    const mounted = ['term-session-2'];
+    // Same reference: an effect keyed on activeTabId must not loop on identical state.
+    assert.equal(appendMountedTabId(mounted, 'term-session-2'), mounted);
+});
+
+test('no active tab mounts nothing, so an id-less visit dials no socket', () => {
+    const mounted = ['term-session-1'];
+    assert.equal(appendMountedTabId(mounted, null), mounted);
+    assert.equal(appendMountedTabId(mounted, undefined), mounted);
+    assert.deepEqual(appendMountedTabId([], undefined), []);
+});
+
+test('mounting is sticky across tab switches', () => {
+    let mounted = appendMountedTabId([], 'term-a');
+    mounted = appendMountedTabId(mounted, 'term-b');
+    assert.deepEqual(mounted, ['term-a', 'term-b']);
+    // Switching back keeps both: unmounting 'term-b' would reconnect it later.
+    mounted = appendMountedTabId(mounted, 'term-a');
+    assert.deepEqual(mounted, ['term-a', 'term-b']);
+});
+
+test('a visit naming one session mounts one of four listed sessions', () => {
+    const tabs = restoreTabs([
+        { id: 'session-1', name: 'Terminal 1' },
+        { id: 'session-2', name: 'Terminal 2' },
+        { id: 'session-3', name: 'Terminal 3' },
+        { id: 'session-4', name: 'Terminal 4' },
+    ]);
+    const activeId = pickActiveAfterLoad(tabs, 'session-2', null);
+    const mounted = appendMountedTabId([], activeId);
+    assert.equal(mounted.length, 1);
+    assert.equal(mounted[0], tabs[1].id);
+    assert.equal(tabs.filter(t => mounted.includes(t.id))[0].sessionId, 'session-2');
 });
 
 // ---- attach behaviour ----------------------------------------------------

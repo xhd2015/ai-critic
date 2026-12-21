@@ -99,3 +99,23 @@ export function pickActiveAfterLoad(
     }
     return pickActiveTabId(merged, selectedSessionId);
 }
+
+/** Record that a tab has been shown, so only that tab dials the server.
+ *
+ * Every terminal tab owns its own WebSocket, and attaching replays the
+ * session's scrollback (up to 256 KiB each). Mounting every listed session
+ * therefore made a visit to `/terminal?terminal=<one>` transfer all of them;
+ * the measured cost was four sockets and 763 KiB for one named session.
+ *
+ * The set only grows: dropping an id when the user switches away would
+ * reconnect and re-replay that tab, losing its xterm buffer and scroll
+ * position. A tab is unmounted solely by closing it.
+ *
+ * Returns the same array reference when nothing changes, so an effect keyed on
+ * `activeTabId` cannot loop on identical state.
+ */
+export function appendMountedTabId(mounted: string[], activeId: string | null | undefined): string[] {
+    if (!activeId) return mounted;
+    if (mounted.includes(activeId)) return mounted;
+    return [...mounted, activeId];
+}

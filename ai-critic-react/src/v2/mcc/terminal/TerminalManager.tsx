@@ -4,6 +4,7 @@ import { useCurrent } from '../../../hooks/useCurrent';
 import '@xterm/xterm/css/xterm.css';
 import { useTerminalTabs } from '../../../hooks/useTerminalTabs';
 import { useTerminalSelection } from '../../../hooks/useTerminalSelection';
+import { appendMountedTabId } from '../../../hooks/terminalTabsCore';
 import type { TerminalConnectionState } from '../../../hooks/usePureTerminal';
 import { useProjectDir } from '../../../hooks/project/useProjectDir';
 import { TerminalInstance, type TerminalInstanceHandle } from './TerminalInstance';
@@ -64,6 +65,17 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
 
     const selectionNotice = useTerminalSelection({ tabs, activeTabId, loading, isVisible, setActiveTabId });
     const [states, setStates] = useState<Record<string, TerminalConnectionState>>({});
+    // A tab can exist long before it is ever shown: the server lists every
+    // session on this machine, and each mounted TerminalInstance opens its own
+    // WebSocket that replays that session's scrollback (up to 256 KiB). Mounting
+    // them all made /terminal?terminal=<one> transfer every session — four
+    // sockets and 763 KiB measured for one named session. Dial only what has
+    // been shown. The set never shrinks: unmounting on switch-away would
+    // reconnect, re-replay and drop that tab's scroll position.
+    const [mountedTabIds, setMountedTabIds] = useState<string[]>([]);
+    useEffect(() => {
+        setMountedTabIds(prev => appendMountedTabId(prev, activeTabId));
+    }, [activeTabId]);
     const activeState = (activeTabId && states[activeTabId]) || 'connecting';
     const activeConnected = activeState === 'connected';
     const statusText = { connecting: 'Connecting', connected: 'Connected', reconnecting: 'Reconnecting', exited: 'Exited', unavailable: 'Unavailable' }[activeState];
@@ -214,7 +226,7 @@ export const TerminalManager = forwardRef<TerminalManagerHandle, TerminalManager
             </div>
             {selectionNotice && <div role="status" className="terminal-selection-notice">{selectionNotice}</div>}
             <div className="terminal-instances-container">
-                {tabs.map(tab => (
+                {tabs.filter(tab => mountedTabIds.includes(tab.id)).map(tab => (
                     <TerminalInstance
                         key={tab.id}
                         ref={(handle) => { terminalRefsMap.current[tab.id] = handle; }}
