@@ -34,6 +34,10 @@ type scanConfig struct {
 	// gating. Without it a refusal answered in the app would not be honoured by
 	// the next disk scan.
 	SkipGated func(logical string) bool
+	// OnPermissionDenied is called when a readdir is refused by the OS. The
+	// app uses it to notice that a stored "granted" decision no longer matches
+	// macOS (reset or re-signing) and re-ask at the next launch.
+	OnPermissionDenied func(logical string)
 }
 
 type scanResult struct {

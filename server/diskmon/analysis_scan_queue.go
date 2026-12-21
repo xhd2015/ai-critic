@@ -168,6 +168,9 @@ func (a *scanAccumulator) scanDirWithin(task *dirTask) {
 		kind := SkipIO
 		if os.IsPermission(err) {
 			kind = SkipPermission
+			if a.cfg.OnPermissionDenied != nil {
+				a.cfg.OnPermissionDenied(a.class.logical(task.node.path))
+			}
 		}
 		skip := a.newSkip(a.class.logical(task.node.path), kind, readReason(err))
 		a.settle(task.node, 0, 0, nil, []SkippedPath{skip}, os.IsPermission(err), task.priority)

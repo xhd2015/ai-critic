@@ -152,6 +152,27 @@ func DeniedGatedPath(logical string) bool { return Get().DeniedGatedPath(logical
 // SkipReasonDenied is the report reason shown next to a skipped folder.
 const SkipReasonDenied = "not allowed by macOS (app data gate)"
 
+// NotePermissionDenied re-opens the one-time question when a live read refused
+// a gated folder while the stored decision said granted.
+//
+// That is a reset (tccutil) or a re-signing: macOS dropped its record but ours
+// still says granted. Stale log lines must NOT do this (NoteBlocked leaves a
+// decided state alone) — this comes from an actual refusal, so it is news.
+func (m *Manager) NotePermissionDenied(logical string) {
+	if m.store.Get().Decision() != DecisionGranted {
+		return
+	}
+	for _, t := range m.targets {
+		if logical == t.Path || strings.HasPrefix(logical, t.Path+"/") {
+			m.store.Decide(DecisionNone)
+			return
+		}
+	}
+}
+
+// NoteScanPermissionDenied is the package-level form the disk scanner calls.
+func NoteScanPermissionDenied(logical string) { Get().NotePermissionDenied(logical) }
+
 // Decide applies an explicit answer from the one-time startup dialog:
 // DecisionDenied, DecisionLater or DecisionNone (reset to "ask again").
 func (m *Manager) Decide(decision Decision) (State, error) {

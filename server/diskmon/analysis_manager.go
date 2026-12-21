@@ -107,7 +107,8 @@ func (m *analysisManager) run(ctx context.Context, job *runningAnalysis) {
 		Budget: scanBudget,
 		// The user answered "don't allow" → never touch the gated folders again
 		// (touching them would make macOS re-ask).
-		SkipGated: tccgate.DeniedGatedPath,
+		SkipGated:          tccgate.DeniedGatedPath,
+		OnPermissionDenied: tccgate.NoteScanPermissionDenied,
 		Progress: func(walked, files int64, noAccess int, phase string) {
 			m.noteProgress(job, walked, files, noAccess, phase, used)
 		},

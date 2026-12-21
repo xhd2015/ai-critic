@@ -349,3 +349,26 @@ func TestDeniedGatedPathOnlyWhenDenied(t *testing.T) {
 		t.Fatal("granted gate must not skip the folder")
 	}
 }
+
+// TestNotePermissionDeniedReopensStaleGrant pins the reset/re-signing path: our
+// stored decision said granted but a live read is refused, so the macOS record
+// is gone (tccutil reset) or the app was re-signed. The dialog must appear again
+// instead of the app assuming it still has access.
+func TestNotePermissionDeniedReopensStaleGrant(t *testing.T) {
+	home := testHome(t)
+	m := New(home, NewStore(t.TempDir()))
+	m.Decide(DecisionGranted)
+
+	mail := filepath.Join(home, "Library", "Mail")
+	m.NotePermissionDenied(mail)
+	if m.Status().Decision() != DecisionNone {
+		t.Fatalf("decision = %q after a live refusal, want none (ask again)", m.Status().Decision())
+	}
+
+	// A refusal on an unrelated path must not re-open the question.
+	m.Decide(DecisionGranted)
+	m.NotePermissionDenied(filepath.Join(home, "Documents"))
+	if m.Status().Decision() != DecisionGranted {
+		t.Fatalf("decision = %q, non-gated refusal must leave the grant", m.Status().Decision())
+	}
+}
