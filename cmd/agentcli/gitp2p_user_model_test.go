@@ -293,3 +293,21 @@ func TestTunnelEndpointUserFieldIsWhatTheRunServes(t *testing.T) {
 		t.Fatalf("parsed.User = %q, want the account the run serves", parsed.User)
 	}
 }
+
+// TestPeerGitTrustsTheRepoItServes: a peer running as root works in another
+// account's checkout, where git refuses to run without a safe.directory
+// exception. The exception travels with the invocation, not in a machine-wide
+// config, so one peer can serve any number of accounts.
+func TestPeerGitTrustsTheRepoItServes(t *testing.T) {
+	repo := t.TempDir()
+	args := safeDirArgs(repo)
+	if len(args) != 2 || args[0] != "-c" || !strings.HasPrefix(args[1], "safe.directory=") {
+		t.Fatalf("safeDirArgs = %q, want -c safe.directory=<abs>", args)
+	}
+	if want := "safe.directory=" + repo; args[1] != want {
+		t.Fatalf("safeDirArgs = %q, want %q", args, want)
+	}
+	if got := safeDirArgs(""); got != nil {
+		t.Fatalf("safeDirArgs(\"\") = %q, want nil", got)
+	}
+}

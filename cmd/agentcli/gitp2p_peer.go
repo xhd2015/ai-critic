@@ -504,7 +504,7 @@ func peerFetch(env gitp2pPeerEnv, stdin io.Reader, stdout io.Writer) error {
 	}
 	ref := "refs/gitp2p/tunnel-fetch-" + req.ID
 	runGit := func(args ...string) error {
-		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd := exec.Command("git", append(safeDirArgs(repo), append([]string{"-C", repo}, args...)...)...)
 		var stderrBuf bytes.Buffer
 		cmd.Stderr = &stderrBuf
 		cmd.Stdout = io.Discard
@@ -543,6 +543,21 @@ func peerFetch(env gitp2pPeerEnv, stdin io.Reader, stdout io.Writer) error {
 		return err
 	}
 	return enc.Close()
+}
+
+// safeDirArgs tells git that one directory is trusted. A peer registered as root
+// works inside accounts' homes, and git refuses a repository owned by someone
+// else ("dubious ownership") unless the path is declared safe; naming it per
+// invocation keeps the trust with the request instead of in a machine-wide
+// setting.
+func safeDirArgs(dir string) []string {
+	if dir == "" {
+		return nil
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	return []string{"-c", "safe.directory=" + dir}
 }
 
 func gitp2pPeerTempID() string {
