@@ -56,6 +56,9 @@ fake `remote-agent` first on `PATH` so wrapper exec resolution is deterministic
   a command that takes no tunnel (`ping`) still goes straight to the server.
 - `--alias NAME --tunnel OTHER` where both name tunnels must agree, else
   `--tunnel "OTHER" does not match tunnel "NAME" recorded on alias "…"`.
+- A tunnel does not tie the alias to one remote account: the peer decides what
+  it can serve (root serves any `--user`), so `--user` stays an argument of the
+  run, not part of the alias record.
 - `alias delete` removes the record, and the wrapper only when generated.
 - Unknown aliases, conflicting `config set` targets, and bad names fail with
   `Error:` on stderr and exit 1.

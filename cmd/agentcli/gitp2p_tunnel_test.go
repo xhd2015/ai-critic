@@ -110,8 +110,8 @@ func TestGitP2PPeerHelloDescribesThePeer(t *testing.T) {
 	if hello.Binary == "" {
 		t.Fatal("hello carries no binary path")
 	}
-	if hello.User == "" && hello.Home == "" {
-		t.Fatal("hello names neither the user nor the home ~ expands to")
+	if hello.Runner == "" && hello.Home == "" {
+		t.Fatal("hello names neither the runner nor the home ~ expands to")
 	}
 }
 
@@ -318,51 +318,77 @@ func fakeHelloRunner(t *testing.T, calls *int, hello gitp2pPeerHello) gitp2pPeer
 	}
 }
 
-// TestTunnelPeerUserRules: the peer runs as its own account, so --user may be
-// omitted (the peer's user is adopted) or name that account — nothing else.
+// TestTunnelPeerUserRules: a peer that runs as root serves any account, so
+// --user passes through; a peer that runs as an ordinary account can only serve
+// itself, and names that one in the refusal.
 func TestTunnelPeerUserRules(t *testing.T) {
-	hello := gitp2pPeerHello{Protocol: gitp2pPeerProtocol, User: "modern-go", Home: "/work/users/modern-go", Binary: "/usr/local/bin/remote-agent"}
+	plainPeer := gitp2pPeerHello{Protocol: gitp2pPeerProtocol, Runner: "modern-go", Home: "/work/users/modern-go", Binary: "/usr/local/bin/remote-agent"}
+	rootPeer := plainPeer
+	rootPeer.Runner, rootPeer.Home, rootPeer.CanSwitch = "root", "/root", true
 
-	t.Run("omitted adopts the peer user", func(t *testing.T) {
+	t.Run("ordinary peer leaves the user unset", func(t *testing.T) {
 		calls := 0
 		parsed := &gitP2PArgs{Tunnel: "work.dev"}
-		ep, err := newTunnelGitP2PEndpoint(fakeHelloRunner(t, &calls, hello), parsed)
+		ep, err := newTunnelGitP2PEndpoint(fakeHelloRunner(t, &calls, plainPeer), parsed)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ep.user != "modern-go" || ep.home != "/work/users/modern-go" {
-			t.Fatalf("peer identity = %q %q", ep.user, ep.home)
+		if ep.runner != "modern-go" || ep.home != "/work/users/modern-go" || ep.canSwitchUsers {
+			t.Fatalf("peer identity = runner %q home %q switch %v", ep.runner, ep.home, ep.canSwitchUsers)
+		}
+		if parsed.User != "" {
+			t.Fatalf("--user was not given but the run adopted %q; the peer should only expand ~ for it", parsed.User)
 		}
 		if calls != 1 {
 			t.Fatalf("hello called %d times", calls)
 		}
 	})
 
-	t.Run("naming the peer user is allowed", func(t *testing.T) {
+	t.Run("ordinary peer serves its own account", func(t *testing.T) {
 		calls := 0
 		parsed := &gitP2PArgs{Tunnel: "work.dev", User: "modern-go"}
-		if _, err := newTunnelGitP2PEndpoint(fakeHelloRunner(t, &calls, hello), parsed); err != nil {
+		if _, err := newTunnelGitP2PEndpoint(fakeHelloRunner(t, &calls, plainPeer), parsed); err != nil {
 			t.Fatal(err)
 		}
 	})
 
-	t.Run("another user is refused", func(t *testing.T) {
+	t.Run("ordinary peer refuses another account", func(t *testing.T) {
 		calls := 0
-		parsed := &gitP2PArgs{Tunnel: "work.dev", User: "root"}
-		_, err := newTunnelGitP2PEndpoint(fakeHelloRunner(t, &calls, hello), parsed)
+		parsed := &gitP2PArgs{Tunnel: "work.dev", User: "codelens-dev"}
+		_, err := newTunnelGitP2PEndpoint(fakeHelloRunner(t, &calls, plainPeer), parsed)
 		if err == nil {
-			t.Fatal("--user root was accepted")
+			t.Fatal("--user codelens-dev was accepted by a modern-go peer")
 		}
-		for _, want := range []string{"--user root", `tunnel peer "work.dev" runs as "modern-go"`, "omit --user"} {
+		for _, want := range []string{"--user codelens-dev", `tunnel peer "work.dev" runs as "modern-go"`, "cannot switch users", "register the peer as root"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("err = %v, want %q", err, want)
 			}
 		}
 	})
 
+	t.Run("root peer accepts any account", func(t *testing.T) {
+		for _, user := range []string{"", "modern-go", "codelens-dev", "root"} {
+			calls := 0
+			parsed := &gitP2PArgs{Tunnel: "work.dev", User: user}
+			ep, err := newTunnelGitP2PEndpoint(fakeHelloRunner(t, &calls, rootPeer), parsed)
+			if err != nil {
+				t.Fatalf("--user %q refused by a root peer: %v", user, err)
+			}
+			if !ep.canSwitchUsers {
+				t.Fatal("the root peer was not recorded as able to switch users")
+			}
+			if parsed.User != user {
+				t.Fatalf("--user %q was rewritten to %q", user, parsed.User)
+			}
+			if ep.user != user {
+				t.Fatalf("endpoint target user = %q, want %q (the peer expands ~ for it)", ep.user, user)
+			}
+		}
+	})
+
 	t.Run("protocol mismatch is refused", func(t *testing.T) {
 		calls := 0
-		newer := hello
+		newer := plainPeer
 		newer.Protocol = gitp2pPeerProtocol + 1
 		_, err := newTunnelGitP2PEndpoint(fakeHelloRunner(t, &calls, newer), &gitP2PArgs{Tunnel: "work.dev"})
 		if err == nil || !strings.Contains(err.Error(), "protocol") {
@@ -375,7 +401,7 @@ func TestTunnelPeerUserRules(t *testing.T) {
 // so a peer whose service PATH omits the install dir is retried by absolute
 // path — and a peer that answers for real is never asked twice.
 func TestGitP2PPeerBinaryIsLookedUp(t *testing.T) {
-	hello := gitp2pPeerHello{Protocol: gitp2pPeerProtocol, User: "modern-go", Home: "/work/users/modern-go"}
+	hello := gitp2pPeerHello{Protocol: gitp2pPeerProtocol, Runner: "modern-go", Home: "/work/users/modern-go"}
 
 	t.Run("falls back to the absolute path", func(t *testing.T) {
 		var tried []string
@@ -777,7 +803,7 @@ func TestGitP2PHelpDocumentsTunnel(t *testing.T) {
 	for _, want := range []string{
 		"--tunnel NAME",
 		"Tunnel Service peer",
-		`"~" is the peer's home`,
+		`registered as root it serves any --user`,
 		`"tunnel <name>"`,
 		"remote-agent gitp2p mirror --tunnel work.dev",
 	} {

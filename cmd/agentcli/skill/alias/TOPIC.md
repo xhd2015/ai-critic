@@ -86,8 +86,14 @@ record and talks to the server directly.
   interactive session runs directly on the server` and goes direct. An explicit
   `--tunnel` on a terminal still fails (`exec: --tunnel does not support
   interactive PTY sessions; pipe stdin instead`).
-- The peer's account is the only user it serves (see `remote-agent gitp2p
-  --help`): `--user` may name it or be left out.
+- **`--user` works over a tunnel when the peer may act for that account**: a
+  peer registered as root serves every account (`--user modern-go`,
+  `--user codelens-dev`), handing each its own `~/…` target and file ownership,
+  so one peer per host is enough. A peer registered as an ordinary user serves
+  only that user, and a different `--user` is refused with the reason. See
+  `remote-agent gitp2p --help`.
+- A tunnel forwards argv and stdin only, so `exec --with-tmp-credential` is
+  refused rather than silently run without the file.
 
 ## Choosing the binary (agents)
 

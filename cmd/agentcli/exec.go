@@ -31,7 +31,11 @@ Options (must come before the command):
                                  server's Tunnel Service instead of on the
                                  server itself (cannot be combined with --server
                                  or --token; an --alias may record a tunnel, and
-                                 an explicit --tunnel must match it).
+                                 an explicit --tunnel must match it). --user
+                                 needs a peer registered as root (or as an
+                                 account allowed to act for others); a peer
+                                 registered as an ordinary user serves only that
+                                 user. --with-tmp-credential is not supported.
   --user NAME                    run as that remote user through a login shell.
                                  The argv is forwarded element-for-element
                                  (/sbin/runuser -u NAME -- bash -lc
@@ -345,6 +349,13 @@ func runExec(resolve func() (*client.Client, error), args []string, inh execInhe
 	creds, err := buildTmpCredentials(flags.Credentials)
 	if err != nil {
 		return err
+	}
+
+	if inh.Tunnel != "" && len(creds) > 0 {
+		// The tunnel forwards argv and stdin only: a credential installed on the
+		// server would never reach the peer, so refuse instead of silently
+		// running without it.
+		return fmt.Errorf("exec: --with-tmp-credential is not supported through --tunnel")
 	}
 
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))

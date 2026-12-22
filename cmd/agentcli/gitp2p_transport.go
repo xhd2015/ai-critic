@@ -142,18 +142,24 @@ type tunnelGitP2PEndpoint struct {
 	// binary is the peer-side path of remote-agent, resolved by the first
 	// successful call.
 	binary string
-	// user is the peer's own account; "" when the peer could not resolve it
-	// (the peer then expands "~" with its process home).
+	// runner is the account the helper runs as, and home its home directory.
+	// They describe the peer, not the account a run targets: that is --user.
+	runner string
+	home   string
+	// canSwitchUsers reports whether the peer can act for another account (it
+	// runs as root), which is what makes --user usable through a tunnel.
+	canSwitchUsers bool
+	// user is the account this run serves: --user, or "" for the peer's own
+	// account (the peer then expands "~" with its process home).
 	user string
-	home string
 	run  gitp2pPeerRunner
 }
 
-// newTunnelGitP2PEndpoint connects to the peer and learns who it is. A --user
-// that names someone else is refused here: the peer runs as its own account,
-// and every request it serves is that account's. When --user is omitted the
-// peer's account is adopted into parsed.User, so the printed target, the JSON
-// report and every request agree on whose home "~" means.
+// newTunnelGitP2PEndpoint connects to the peer and learns what it can serve. A
+// peer registered as root serves any account, so --user is passed through
+// unchanged: the peer resolves "~", paths and file ownership for that account.
+// A peer registered as an ordinary account can only serve itself, and a --user
+// naming anyone else is refused here rather than failing later on a chown.
 func newTunnelGitP2PEndpoint(run gitp2pPeerRunner, parsed *gitP2PArgs) (*tunnelGitP2PEndpoint, error) {
 	tunnel := parsed.Tunnel
 	ep := &tunnelGitP2PEndpoint{tunnel: tunnel, run: run}
@@ -161,20 +167,16 @@ func newTunnelGitP2PEndpoint(run gitp2pPeerRunner, parsed *gitP2PArgs) (*tunnelG
 	if err != nil {
 		return nil, err
 	}
-	ep.user, ep.home = hello.User, hello.Home
+	ep.runner, ep.home, ep.canSwitchUsers = hello.Runner, hello.Home, hello.CanSwitch
+	ep.user = parsed.User
 	if hello.GitWarning != "" {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", hello.GitWarning)
 	}
-	if parsed.User != "" {
-		if hello.User == "" {
+	if parsed.User != "" && !ep.canSwitchUsers && parsed.User != ep.runner {
+		if ep.runner == "" {
 			return nil, fmt.Errorf("--user %s: tunnel peer %q runs as its own account, which it cannot name; omit --user", parsed.User, tunnel)
 		}
-		if parsed.User != hello.User {
-			return nil, fmt.Errorf("--user %s: tunnel peer %q runs as %q; omit --user (the peer serves its own account) or name it", parsed.User, tunnel, hello.User)
-		}
-	}
-	if ep.user != "" {
-		parsed.User = ep.user
+		return nil, fmt.Errorf("--user %s: tunnel peer %q runs as %q and cannot switch users; omit --user, name %q, or register the peer as root", parsed.User, tunnel, ep.runner, ep.runner)
 	}
 	return ep, nil
 }

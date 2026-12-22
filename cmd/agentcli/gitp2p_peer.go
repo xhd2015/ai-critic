@@ -32,8 +32,12 @@ import (
 // Every response is JSON (or base64) on stdout: the tunnel streams stdout as
 // text and replaces non-UTF-8 bytes, so binary data never leaves the peer raw.
 const (
-	gitp2pPeerCommand       = "__gitp2p-peer"
-	gitp2pPeerProtocol      = 1
+	gitp2pPeerCommand = "__gitp2p-peer"
+	// gitp2pPeerProtocol is the helper's wire contract. 2 lets a peer that runs
+	// as root serve any account: the client sends --user and the peer resolves
+	// "~", paths and file ownership for that account, so one peer per host is
+	// enough. A protocol-1 peer runs as one account and can only serve it.
+	gitp2pPeerProtocol      = 2
 	gitp2pPeerTempPrefix    = "gitp2p-tunnel-"
 	gitp2pPeerStaleTempLife = 24 * time.Hour
 )
@@ -49,11 +53,24 @@ type gitp2pPeerEnv struct {
 	stderr    io.Writer
 }
 
+// peerRootsEnv names extra served roots, comma separated. It exists for a host
+// whose checkouts do not live under /work: the peer serves what the server's
+// own gitp2p roots would, and nothing else.
+const peerRootsEnv = "GITP2P_PEER_ROOTS"
+
 // defaultGitP2PPeerEnv serves the same roots the ai-critic server serves: the
-// pod's repos and user home directories, plus this peer user's own home (where
-// a devpod-agent keeps checkouts).
+// pod's repos and user home directories, the platform's home root (so a peer
+// registered as root can serve any account's home), and this peer's own home.
 func defaultGitP2PPeerEnv() gitp2pPeerEnv {
-	roots := []string{"/work/repos", "/work/users"}
+	var roots []string
+	for _, r := range strings.Split(os.Getenv(peerRootsEnv), ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			roots = append(roots, r)
+		}
+	}
+	if len(roots) == 0 {
+		roots = append(roots, "/work/repos", "/work/users")
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" && home != "/" {
 		roots = append(roots, home)
 	}
@@ -85,32 +102,70 @@ func (e gitp2pPeerEnv) tempPath(id string) string {
 	return filepath.Join(e.tempDirPath(), gitp2pPeerTempPrefix+id+".bundle")
 }
 
+// pathAllowed reports whether path may be served at all.
 func (e gitp2pPeerEnv) pathAllowed(path string) bool {
-	abs, err := filepath.Abs(path)
-	if err != nil {
+	return e.pathAllowedFor(path, "")
+}
+
+// pathAllowedFor reports whether path may be served for user. The account's own
+// home is an implicit root: it is where "~" points and where a sync writes, so a
+// root peer serving several accounts must accept paths the explicit roots do not
+// cover. A peer that cannot act for the account answers no, and the caller
+// reports that as the misconfiguration it is.
+func (e gitp2pPeerEnv) pathAllowedFor(path, user string) bool {
+	if e.underRoots(path) {
+		return true
+	}
+	user = strings.TrimSpace(user)
+	if user == "" {
 		return false
 	}
-	abs = filepath.Clean(abs)
+	if !peerCanServeOtherUsers() && user != peerUserName() {
+		return false
+	}
+	home, err := gitp2p.ExpandUser("~", user)
+	if err != nil || strings.TrimSpace(home) == "" {
+		return false
+	}
+	return underPath(path, home)
+}
+
+// underRoots reports whether path is one of the configured roots or below one.
+func (e gitp2pPeerEnv) underRoots(path string) bool {
 	for _, root := range e.repos {
-		if strings.TrimSpace(root) == "" {
-			continue
-		}
-		rootAbs, err := filepath.Abs(root)
-		if err != nil {
-			continue
-		}
-		rootAbs = filepath.Clean(rootAbs)
-		if abs == rootAbs || strings.HasPrefix(abs, rootAbs+string(filepath.Separator)) {
+		if underPath(path, root) {
 			return true
 		}
 	}
 	return false
 }
 
+// underPath reports whether path is root itself or below it, after resolving
+// both to absolute cleaned paths.
+func underPath(path, root string) bool {
+	if strings.TrimSpace(root) == "" {
+		return false
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	abs, rootAbs = filepath.Clean(abs), filepath.Clean(rootAbs)
+	return abs == rootAbs || strings.HasPrefix(abs, rootAbs+string(filepath.Separator))
+}
+
+// gitp2pPeerHello describes the peer. Runner is the account the helper itself
+// runs as; CanSwitch says whether it can serve another account (it can when it
+// runs as root), which is what makes --user work over a tunnel.
 type gitp2pPeerHello struct {
-	Protocol int    `json:"protocol"`
-	User     string `json:"user"`
-	Home     string `json:"home"`
+	Protocol  int    `json:"protocol"`
+	Runner    string `json:"runner"`
+	Home      string `json:"home"`
+	CanSwitch bool   `json:"can_switch,omitempty"`
 	// Binary is this helper's own path on the peer, so the client can call it
 	// again by absolute path whatever the peer's service PATH is.
 	Binary       string   `json:"binary,omitempty"`
@@ -204,9 +259,16 @@ func writePeerJSON(w io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
-// peerUserName is the account this helper runs as: the passwd entry first,
-// then $USER. It is the only identity the peer can serve, because a tunnel
-// exec has no account switching.
+// peerCanServeOtherUsers reports whether this helper may act for another
+// account. Only a privileged process can read another user's home and hand a
+// checkout to them, so a peer registered as an ordinary account serves exactly
+// that account and refuses --user for anyone else.
+func peerCanServeOtherUsers() bool {
+	return os.Geteuid() == 0
+}
+
+// peerUserName is the account this helper runs as: the passwd entry first, then
+// $USER.
 func peerUserName() string {
 	if u, err := user.Current(); err == nil && u.Username != "" {
 		return u.Username
@@ -230,8 +292,9 @@ func peerHello(env gitp2pPeerEnv, stdout io.Writer) error {
 	}
 	hello := gitp2pPeerHello{
 		Protocol:     gitp2pPeerProtocol,
-		User:         name,
+		Runner:       name,
 		Home:         home,
+		CanSwitch:    peerCanServeOtherUsers(),
 		Binary:       peerBinary(),
 		AllowedRoots: env.repos,
 		GitLevel:     level,
@@ -436,7 +499,7 @@ func peerFetch(env gitp2pPeerEnv, stdin io.Reader, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("gitp2p peer fetch: expand repo: %w", err)
 	}
-	if !env.pathAllowed(repo) {
+	if !env.pathAllowedFor(repo, req.User) {
 		return fmt.Errorf("gitp2p peer fetch: repo %q is outside this peer's allowed roots", repo)
 	}
 	ref := "refs/gitp2p/tunnel-fetch-" + req.ID

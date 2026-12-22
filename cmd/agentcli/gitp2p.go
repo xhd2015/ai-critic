@@ -51,12 +51,14 @@ Options:
                 mirror nested (a parent worktree holds its children)
   --user NAME   pod user to run as (default: root, which has no toolchain)
   --tunnel NAME run the remote side through this Tunnel Service peer instead of
-                the server: the peer serves the same API as its own account, so
-                "~" is the peer's home and --user must be left out or name that
-                account. The peer needs no inbound connection: it is already
-                registered on the server this command targets. An --alias that
-                records a tunnel uses it when --tunnel is not given; both may be
-                given only when they name the same peer
+                the server. The peer serves the same API, running on its own
+                machine: registered as root it serves any --user ("~" is that
+                user's home and the files it writes are theirs), registered as
+                an ordinary account it serves only that account. The peer needs
+                no inbound connection: it is already registered on the server
+                this command targets. An --alias that records a tunnel uses it
+                when --tunnel is not given; both may be given only when they
+                name the same peer
   --no-children (sync/status) do not touch the nested checkouts this one contains
   --exclude PAT skip this path prefix (repeatable); defaults: .build/ artifacts/
                 node_modules/ dist/
