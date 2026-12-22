@@ -98,3 +98,15 @@ func TestMappedLineUsesOwnerID(t *testing.T) {
 		t.Fatalf("mappedLine = %q, want other checkout naming owner_id", got)
 	}
 }
+
+func TestPortableSourceFoldsHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	project := filepath.Join(home, "Projects", "xhd2015", "eluc")
+	if got, want := portableSource(project), "~/Projects/xhd2015/eluc"; got != want {
+		t.Fatalf("portableSource(%q) = %q, want %q", project, got, want)
+	}
+	if got := portableSource("/opt/eluc-container"); got != "/opt/eluc-container" {
+		t.Fatalf("portableSource(outside) = %q", got)
+	}
+}

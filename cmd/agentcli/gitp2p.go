@@ -232,7 +232,7 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		Local:       parsed.Local,
 		Remote:      parsed.Remote,
 		User:        parsed.User,
-		Source:      parsed.Local,
+		Source:      portableSource(parsed.Local),
 		OwnerID:     ownerID(),
 		Host:        hostname(),
 		Excludes:    excludesWithDefaults(parsed.Excludes),
@@ -428,7 +428,7 @@ func syncOnce(cli *client.Client, parsed gitP2PArgs, o syncOnceOptions) (gitp2p.
 		Local:       parsed.Local,
 		Remote:      parsed.Remote,
 		User:        parsed.User,
-		Source:      parsed.Local,
+		Source:      portableSource(parsed.Local),
 		OwnerID:     ownerID(),
 		Host:        hostname(),
 		Excludes:    excludesWithDefaults(parsed.Excludes),
@@ -1473,6 +1473,12 @@ func ownerID() string {
 		return id
 	}
 	return hostname()
+}
+
+// portableSource is the checkout path recorded as the owner: home-relative so
+// the host (/Users/...) and pod (/root/...) spell the shared checkout the same.
+func portableSource(local string) string {
+	return pathfmt.FoldHome(local)
 }
 
 // mappingOf is the owner to report: what the remote had, or what this sync
