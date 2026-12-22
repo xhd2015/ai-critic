@@ -17,21 +17,29 @@ xdev-agent config set --token-stdin        # save the token for x.dev
 xdev-agent ping
 remote-agent alias list
 remote-agent alias which xdev
+
+# an alias can also route exec/gitp2p through a Tunnel Service peer: no server
+# given means this machine's own server (http://localhost:23712)
+remote-agent alias add devpod --tunnel work.dev
+devpod-agent config set --token-stdin      # token for the local server
+devpod-agent exec hostname                 # runs on the peer, not on this server
+devpod-agent gitp2p status                 # same /api/gitp2p calls, served by the peer
 ```
 
 ## Commands
 
 | Command | Effect |
 | --- | --- |
-| `alias add <name> --server URL` | Record the alias + install the wrapper (`--binary`, `--bin`, `--no-install`, `--force`, `--dry-run`) |
-| `alias update <name>` | Change `--server` / `--binary` / `--bin` (a server change needs no wrapper rewrite) |
+| `alias add <name> [--server URL] [--tunnel NAME]` | Record the alias + install the wrapper (`--binary`, `--bin`, `--no-install`, `--force`, `--dry-run`); `--server` defaults to this machine's server when `--tunnel` is given |
+| `alias update <name>` | Change `--server` / `--tunnel` / `--no-tunnel` / `--binary` / `--bin` (none of them rewrites the wrapper) |
 | `alias delete <name>` | Remove the record and its wrapper (`--keep-wrapper`, `--dry-run`) |
 | `alias install [<name>…] \| --all` | (Re)write wrappers into `~/.local/bin`, idempotent |
-| `alias list [--json]` | Aliases with wrapper path and token state |
-| `alias which [<name\|binary>] [--json]` | Resolve an alias: binary, server, token source, exec line |
+| `alias list [--json]` | Aliases with wrapper path, recorded tunnel, and token state |
+| `alias which [<name\|binary>] [--json]` | Resolve an alias: binary, server, tunnel, token source, exec line |
 
-State: `~/.ai-critic/remote-agent-aliases.json` (`{name, binary, server}` — no
-tokens). The wrapper is a generated `#!/bin/sh` forwarder:
+State: `~/.ai-critic/remote-agent-aliases.json` (`{name, binary, server,
+tunnel?}` — no tokens; `version` stays 1, an older CLI that rewrites the store
+drops the optional `tunnel`). The wrapper is a generated `#!/bin/sh` forwarder:
 
 ```sh
 #!/bin/sh
@@ -47,7 +55,39 @@ domain for that server. `--alias` cannot be combined with `--server`/`--token`.
 Wrappers only carry `--alias`, so:
 
 - `alias update xdev --server …` takes effect immediately (no rewrite).
+- `alias update xdev --tunnel …` / `--no-tunnel` likewise; the tunnel lives in
+  the store, never in the script.
 - tokens are never stored in a world-readable script.
+
+## Tunnels (`--tunnel`)
+
+An alias may record a Tunnel Service peer. `exec` (non-interactive) and `gitp2p`
+then run on that peer instead of on the server; every other command ignores the
+record and talks to the server directly.
+
+- **Where the peer is looked up** is the alias's `server`: `--tunnel work.dev`
+  alone means *this machine's* server, `http://localhost:23712`, whose Tunnel
+  Service the peer is registered on; `alias add web --server https://mac.example
+  --tunnel work.dev` means that address's Tunnel Service.
+- **At use time** the recorded tunnel is the invocation's tunnel. An explicit
+  `--tunnel NAME` is accepted too (before the command, or gitp2p's own after the
+  action) and must name the same peer:
+
+  ```console
+  $ remote-agent --alias devpod --tunnel prod exec hostname
+  Error: --tunnel "prod" does not match tunnel "work.dev" recorded on alias "devpod" (omit --tunnel, or run 'remote-agent alias update devpod --tunnel prod')
+  ```
+
+- **Plans change first**: `alias add`/`alias update --dry-run` print the server
+  and tunnel they would record; neither command contacts a server, so a wrong
+  peer or host shows up on first use, not at `alias add`.
+- **Interactive sessions**: a PTY cannot cross a tunnel, so `devpod-agent exec`
+  on a terminal prints `note: alias "devpod" records tunnel "work.dev"; an
+  interactive session runs directly on the server` and goes direct. An explicit
+  `--tunnel` on a terminal still fails (`exec: --tunnel does not support
+  interactive PTY sessions; pipe stdin instead`).
+- The peer's account is the only user it serves (see `remote-agent gitp2p
+  --help`): `--user` may name it or be left out.
 
 ## Choosing the binary (agents)
 
@@ -68,8 +108,17 @@ $ xdev-agent server upgrade --from-source --source-dir ~/Projects/xhd2015/ai-cri
 # = remote-agent --alias xdev server upgrade …  →  the x.dev server, not the default
 
 $ remote-agent alias list                 # discover what the user could mean
-NAME   BINARY      INSTALLED                SERVER
-xdev   xdev-agent  ~/.local/bin/xdev-agent  https://agent-xdev-aes562.xhd2015.xyz
+NAME    BINARY        INSTALLED                  SERVER                                 TUNNEL    TOKEN
+devpod  devpod-agent  ~/.local/bin/devpod-agent  http://localhost:23712                 work.dev  set
+xdev    xdev-agent    ~/.local/bin/xdev-agent    https://agent-xdev-aes562.xhd2015.xyz  -         set
+
+$ remote-agent alias which devpod
+alias     devpod
+binary    ~/.local/bin/devpod-agent (installed)
+server    http://localhost:23712
+tunnel    work.dev
+token     domain (set)
+exec      remote-agent --alias devpod
 ```
 
 ## Tokens (config set)
@@ -96,4 +145,6 @@ remote-agent --alias xdev config set --clear-token             # drop the token
 | Wrapper ownership | Only files carrying the generated marker are overwritten/removed; anything else needs `--force` |
 | Missing token | `alias add`/`list`/`which` warn and report `missing`; run the wrapper's `config set --token-stdin` |
 | Retargeting | `alias update <name> --server URL`; `config set --server` with a different server is a conflict error |
+| Tunnel lives in the store | Never put `--tunnel` in a wrapper: the wrapper is `remote-agent --alias <name>` and stays byte-identical across `--tunnel`/`--no-tunnel`/`--server` updates |
+| Tunnel peer is a name on a server | `--tunnel NAME` is resolved against the alias's server's Tunnel Service; leaving `--server` out means this machine's `http://localhost:23712` |
 | Not for local-agent | `alias` is remote-agent only |

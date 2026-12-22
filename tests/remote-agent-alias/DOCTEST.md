@@ -1,7 +1,8 @@
 # Remote-Agent Alias Doctests
 
 Doctests for `remote-agent alias list|add|update|delete|install|which`, the
-global `--alias NAME` flag, and `remote-agent config set`.
+global `--alias NAME` flag, `remote-agent config set`, and the tunnel an alias
+may record for `exec`/`gitp2p`.
 
 Most leaves are **L2 in-process** (`agentcli.RunWithWriters` with an injected
 HOME and two local fake servers). One **L3 e2e** smoke (`e2e/wrapper-runs-real-binary`)
@@ -21,11 +22,15 @@ fake `remote-agent` first on `PATH` so wrapper exec resolution is deterministic
 - **CLI (`agentcli.RunWithWriters`)** — `remote-agent …` against the temp HOME.
 - **default server** — the seeded default domain (`--token tok-default`).
 - **xdev server** — the server the `xdev` alias targets (`--token tok-xdev`).
-- **alias store** — `~/.ai-critic/remote-agent-aliases.json` (`{name, binary, server}`).
+- **alias store** — `~/.ai-critic/remote-agent-aliases.json` (`{name, binary, server, tunnel?}`).
 - **wrapper** — `~/.local/bin/xdev-agent`, a generated `#!/bin/sh` forwarder.
 - **client config** — `~/.ai-critic/remote-agent-config.json` (domains + default).
 - **Prelude** — `Request.Prelude` seeds default domain + `xdev` alias + its token,
-  so resolve/update/delete leaves start from a realistic installed state.
+  so resolve/update/delete leaves start from a realistic installed state;
+  `Request.Tunnel` adds `--tunnel NAME` to that alias.
+- **exec endpoints** — the xdev fake answers `/api/exec` (direct) and
+  `/api/tunnel/exec` (tunneled) with the same NDJSON stream and records which
+  one was hit and with which tunnel name, so a leaf can prove the routing.
 
 **Behaviors**
 
@@ -42,6 +47,15 @@ fake `remote-agent` first on `PATH` so wrapper exec resolution is deterministic
   never echoes the token, and is local-only.
 - `alias update --server` leaves the wrapper byte-identical; `--binary` renames
   the wrapper and removes the old generated file.
+- `alias add <name> --tunnel NAME` without `--server` records this machine's
+  server, `http://localhost:23712` (the peer lives on its Tunnel Service);
+  with `--server` it records that address, which is another tunnel's host.
+- `alias update --tunnel` / `--no-tunnel` edits only the store: the wrapper is
+  never rewritten and stays the same `exec remote-agent --alias <name> "$@"`.
+- `--alias NAME` routes non-interactive `exec` through the recorded tunnel;
+  a command that takes no tunnel (`ping`) still goes straight to the server.
+- `--alias NAME --tunnel OTHER` where both name tunnels must agree, else
+  `--tunnel "OTHER" does not match tunnel "NAME" recorded on alias "…"`.
 - `alias delete` removes the record, and the wrapper only when generated.
 - Unknown aliases, conflicting `config set` targets, and bad names fail with
   `Error:` on stderr and exit 1.
@@ -70,6 +84,16 @@ fake `remote-agent` first on `PATH` so wrapper exec resolution is deterministic
  +-- update/                             (GROUP) change an alias
  |    +-- server-keeps-wrapper-stable/   (LEAF) bytes unchanged, store updated
  |
+ +-- tunnel/                             (GROUP) peer recorded on an alias
+ |    +-- add-defaults-to-local/         (LEAF) no --server -> this machine's 23712
+ |    +-- add-server-is-another-host/     (LEAF) --server records that address's tunnel
+ |    +-- alias-routes-exec/              (LEAF) --alias xdev exec -> /api/tunnel/exec
+ |    +-- ping-stays-direct/              (LEAF) a command without a tunnel goes direct
+ |    +-- explicit-tunnel-must-match/     (LEAF) a differing --tunnel is refused
+ |    +-- update-keeps-wrapper/           (LEAF) --tunnel edits the store only
+ |    +-- list-shows-tunnel/              (LEAF) list names the recorded tunnel
+ |    +-- which-shows-tunnel/             (LEAF) which resolves the tunnel and its server
+ |
  +-- delete/                             (GROUP) remove an alias
  |    +-- keeps-foreign-wrapper/         (LEAF) record gone, user script kept
  |
@@ -90,6 +114,14 @@ fake `remote-agent` first on `PATH` so wrapper exec resolution is deterministic
 | 7 | `update/server-keeps-wrapper-stable` | Retarget updates the store, not the wrapper bytes |
 | 8 | `delete/keeps-foreign-wrapper` | Delete removes the record but never a user script |
 | 9 | `e2e/wrapper-runs-real-binary` | L3: generated wrapper execs the real binary |
+| 10 | `tunnel/add-defaults-to-local` | `--tunnel` without `--server` records `http://localhost:23712` |
+| 11 | `tunnel/add-server-is-another-host` | `--server` with `--tunnel` records that address |
+| 12 | `tunnel/alias-routes-exec` | `--alias xdev exec` reaches `/api/tunnel/exec` with the tunnel |
+| 13 | `tunnel/ping-stays-direct` | `ping` ignores the recorded tunnel and hits the server |
+| 14 | `tunnel/explicit-tunnel-must-match` | A differing `--tunnel` is refused, nothing is sent |
+| 15 | `tunnel/update-keeps-wrapper` | `alias update --tunnel` leaves the wrapper bytes alone |
+| 16 | `tunnel/list-shows-tunnel` | `alias list` names the recorded tunnel next to the server |
+| 17 | `tunnel/which-shows-tunnel` | `alias which` resolves the tunnel; the exec line stays `--alias` |
 
 ## Runner
 
@@ -141,13 +173,17 @@ const (
 // releasing it (a t.Cleanup would race a concurrently running leaf).
 var aliasHarnessMu sync.Mutex
 
-// aliasFakeServer records every request it receives.
+// aliasFakeServer records every request it receives, including which exec
+// requests came in tunneled (/api/tunnel/exec) and which went direct
+// (/api/exec): that is how a leaf proves an alias's recorded tunnel is used.
 type aliasFakeServer struct {
 	name string
 
-	mu       sync.Mutex
-	requests []string
-	auth     []string
+	mu         sync.Mutex
+	requests   []string
+	auth       []string
+	execTunnels []string
+	execArgvs   [][]string
 
 	srv *httptest.Server
 }
@@ -168,6 +204,24 @@ func newAliasFakeServer(t *testing.T, name string) *aliasFakeServer {
 		case "/api/auth/status":
 			w.Header().Set("Content-Type", "application/json")
 			w.Write([]byte("{\"initialized\":true,\"status\":\"ok\"}"))
+		case "/api/exec", "/api/tunnel/exec":
+			// Both endpoints answer the same NDJSON stream; tunnel is "" for
+			// the direct one, and the tunnel's name for the other.
+			var body struct {
+				Tunnel string   `json:"tunnel"`
+				Argv   []string `json:"argv"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, "bad exec body: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			f.mu.Lock()
+			f.execTunnels = append(f.execTunnels, body.Tunnel)
+			f.execArgvs = append(f.execArgvs, body.Argv)
+			f.mu.Unlock()
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			fmt.Fprintf(w, "{\"type\":\"stdout\",\"data\":%q}\n", "ran: "+strings.Join(body.Argv, " "))
+			fmt.Fprintf(w, "{\"type\":\"exit\",\"code\":0}\n")
 		default:
 			http.NotFound(w, r)
 		}
@@ -190,6 +244,20 @@ func (f *aliasFakeServer) Tokens() []string {
 	return append([]string(nil), f.auth...)
 }
 
+// TunnelNames is the tunnel name of every exec request ("" for a direct one).
+func (f *aliasFakeServer) TunnelNames() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.execTunnels...)
+}
+
+// TunnelArgvs is the argv of every exec request, tunneled or direct.
+func (f *aliasFakeServer) TunnelArgvs() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([][]string(nil), f.execArgvs...)
+}
+
 // Request configures one leaf.
 type Request struct {
 	// Op selects what the harness runs: "" or "cli" → Args through the CLI;
@@ -198,6 +266,9 @@ type Request struct {
 
 	Args    []string
 	Prelude bool // seed default domain + xdev alias + xdev token before Args
+	// Tunnel records a Tunnel Service peer on the Prelude's alias (--tunnel),
+	// so `--alias xdev` routes exec/gitp2p through it.
+	Tunnel string
 
 	// SeedForeignWrapper pre-creates a user-owned script at the wrapper path.
 	SeedForeignWrapper bool
@@ -232,6 +303,10 @@ type Response struct {
 	AliasHits   int
 	DefaultAuth []string
 	AliasAuth   []string
+	// ExecTunnels / ExecArgvs are the exec requests the xdev server received:
+	// "" marks a direct /api/exec, anything else a tunneled /api/tunnel/exec.
+	ExecTunnels []string
+	ExecArgvs   [][]string
 
 	WrapperBefore string
 	WrapperAfter  string
@@ -259,6 +334,9 @@ func Run(t *testing.T, d *session.Doctest, req *Request) (*Response, error) {
 	t.Cleanup(func() { os.RemoveAll(home) })
 	resp.Home = home
 	testhooks.SetHomeOverride(home)
+	// Pin the local server port the tunnel alias defaults to, so the expected
+	// URL does not depend on the machine the leaves run on.
+	testhooks.SetDefaultPortForTest(23712)
 
 	// The wrapper execs an explicit --bin, so no PATH mutation is needed and
 	// the generated exec line is deterministic.
@@ -307,7 +385,11 @@ func Run(t *testing.T, d *session.Doctest, req *Request) (*Response, error) {
 			resp.ClientBin = built
 			bin = built
 		}
-		if err := seed("alias", "add", aliasLeafName, "--server", ali.URL(), "--bin", bin); err != nil {
+		addArgs := []string{"alias", "add", aliasLeafName, "--server", ali.URL(), "--bin", bin}
+		if req.Tunnel != "" {
+			addArgs = append(addArgs, "--tunnel", req.Tunnel)
+		}
+		if err := seed(addArgs...); err != nil {
 			return nil, err
 		}
 		if err := seed("config", "set", "--alias", aliasLeafName, "--token", aliasLeafToken); err != nil {
@@ -340,6 +422,7 @@ func Run(t *testing.T, d *session.Doctest, req *Request) (*Response, error) {
 	resp.ConfigJSON = readFileOrEmpty(filepath.Join(home, ".ai-critic", "remote-agent-config.json"))
 	resp.DefaultHits, resp.AliasHits = def.Hits(), ali.Hits()
 	resp.DefaultAuth, resp.AliasAuth = def.Tokens(), ali.Tokens()
+	resp.ExecTunnels, resp.ExecArgvs = ali.TunnelNames(), ali.TunnelArgvs()
 	return resp, nil
 }
 
@@ -438,6 +521,25 @@ func aliasStoreNames(t *testing.T, storeJSON string) []string {
 		names = append(names, a.Name)
 	}
 	return names
+}
+
+// aliasStoreTunnels maps alias name → recorded tunnel ("" when none).
+func aliasStoreTunnels(t *testing.T, storeJSON string) map[string]string {
+	t.Helper()
+	var st struct {
+		Aliases []struct {
+			Name   string `json:"name"`
+			Tunnel string `json:"tunnel"`
+		} `json:"aliases"`
+	}
+	if err := json.Unmarshal([]byte(storeJSON), &st); err != nil {
+		t.Fatalf("parse alias store: %v\n%s", err, storeJSON)
+	}
+	out := map[string]string{}
+	for _, a := range st.Aliases {
+		out[a.Name] = a.Tunnel
+	}
+	return out
 }
 
 // aliasStoreServers maps alias name → server.

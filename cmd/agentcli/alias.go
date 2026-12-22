@@ -23,13 +23,19 @@ against a different ai-critic server than the default one.
 Subcommands:
   list                 List aliases and whether their wrapper is installed
   add <name>           Record an alias and install its wrapper
-  update <name>        Change an alias's server, wrapper name, or exec target
+  update <name>        Change an alias's server, tunnel, wrapper name, or exec target
   delete <name>        Remove an alias (and its wrapper when we generated it)
   install [<name>...]  (Re)write wrapper scripts into ~/.local/bin
   which [<name>]       Show where an alias points and how it is installed
 
 Aliases are stored in ~/.ai-critic/remote-agent-aliases.json; wrappers live in
 ~/.local/bin and exec: remote-agent --alias <name> "$@"
+
+An alias may also record a Tunnel Service peer (alias add <name> --tunnel NAME):
+exec and gitp2p then go through that peer instead of running on the server. The
+peer is looked up on the server the alias points at — this machine's own server
+when --server was left out, another address when it was given. The wrapper stays
+the same one-line forwarder, because the tunnel lives in the store, not in it.
 
 Tokens belong to servers, not aliases. Set one with:
   <name>-agent config set --token-stdin
@@ -39,20 +45,26 @@ Run 'remote-agent alias <subcommand> --help' for options.
 
 const aliasListHelp = `Usage: remote-agent alias list [--json]
 
-List aliases with their wrapper path and whether a token is saved for the
-alias's server.
+List aliases with their wrapper path, recorded tunnel, and whether a token is
+saved for the alias's server.
 
 Options:
   --json          Print machine-readable JSON
   -h, --help      Show this help message
 `
 
-const aliasAddHelp = `Usage: remote-agent alias add <name> --server URL [options]
+const aliasAddHelp = `Usage: remote-agent alias add <name> [--server URL] [--tunnel NAME] [options]
 
 Record an alias and install its wrapper script into ~/.local/bin.
 
 Options:
-  --server URL    Server base URL the wrapper targets (required)
+  --server URL    Server base URL the wrapper targets (required unless --tunnel
+                  is given; then it defaults to this machine's server,
+                  http://localhost:23712)
+  --tunnel NAME   Tunnel Service peer to route 'exec' and 'gitp2p' through. The
+                  peer is looked up on --server's Tunnel Service: this machine's
+                  when --server is left out, another address when it is given.
+                  The wrapper never carries the tunnel; the store does
   --binary NAME   Wrapper file name (default: <name>-agent)
   --bin PATH      remote-agent binary the wrapper execs
                   (default: remote-agent on PATH, else this binary)
@@ -67,15 +79,22 @@ Tokens are stored per server, so set one after adding the alias:
 Examples:
   remote-agent alias add xdev --server https://agent-xdev-aes562.xhd2015.xyz
   remote-agent alias add xdev --server http://10.0.0.9:23712 --binary xdev
+  remote-agent alias add devpod --tunnel work.dev        # this machine's peer
+  remote-agent alias add web --server https://mac.example --tunnel work.dev
 `
 
 const aliasUpdateHelp = `Usage: remote-agent alias update <name> [options]
 
-Change an alias's server, wrapper file name, or wrapper exec target. The
-wrapper body never embeds the server, so a server change needs no rewrite.
+Change an alias's server, tunnel, wrapper file name, or wrapper exec target.
+The wrapper body embeds neither the server nor the tunnel, so neither change
+needs a rewrite.
 
 Options:
-  --server URL    New server base URL
+  --server URL    New server base URL (for a tunneled alias: the address whose
+                  Tunnel Service hosts the peer)
+  --tunnel NAME   Record, or change, the Tunnel Service peer this alias routes
+                  'exec' and 'gitp2p' through
+  --no-tunnel     Drop the recorded tunnel
   --binary NAME   New wrapper file name (renames the wrapper file)
   --bin PATH      New remote-agent binary the wrapper execs
   --force         Overwrite an existing file at the wrapper path
@@ -169,6 +188,7 @@ type aliasListEntryJSON struct {
 	Name      string `json:"name"`
 	Binary    string `json:"binary"`
 	Server    string `json:"server"`
+	Tunnel    string `json:"tunnel,omitempty"`
 	Installed bool   `json:"installed"`
 	TokenSet  bool   `json:"token_set"`
 }
@@ -215,6 +235,7 @@ func runAliasList(args []string, stdout io.Writer) error {
 				Name:      a.Name,
 				Binary:    a.Binary,
 				Server:    a.Server,
+				Tunnel:    a.Tunnel,
 				Installed: statErr == nil,
 				TokenSet:  tokenSet,
 			})
@@ -231,10 +252,10 @@ func runAliasList(args []string, stdout io.Writer) error {
 	}
 
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tBINARY\tINSTALLED\tSERVER\tTOKEN")
+	fmt.Fprintln(tw, "NAME\tBINARY\tINSTALLED\tSERVER\tTUNNEL\tTOKEN")
 	for _, a := range store.Sorted() {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n",
-			a.Name, a.Binary, aliasInstalledCell(binDir, home, a), a.Server, aliasTokenCell(cfg, a.Server))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
+			a.Name, a.Binary, aliasInstalledCell(binDir, home, a), a.Server, aliasTunnelCell(a.Tunnel), aliasTokenCell(cfg, a.Server))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -257,6 +278,14 @@ func aliasInstalledCell(binDir, home string, a aliasEntry) string {
 	return cell
 }
 
+// aliasTunnelCell renders the list cell for a recorded tunnel.
+func aliasTunnelCell(tunnel string) string {
+	if tunnel == "" {
+		return "-"
+	}
+	return tunnel
+}
+
 func aliasTokenCell(cfg *agentConfig, server string) string {
 	state, _ := aliasTokenState(cfg, server)
 	return state
@@ -270,12 +299,13 @@ func pluralAliases(n int) string {
 }
 
 func runAliasAdd(args []string, stdout, stderr io.Writer) error {
-	var serverFlag, binaryFlag, binFlag string
+	var serverFlag, binaryFlag, binFlag, tunnelFlag string
 	var noInstall, force, dryRun bool
 	args, err := flags.
 		String("--server", &serverFlag).
 		String("--binary", &binaryFlag).
 		String("--bin", &binFlag).
+		String("--tunnel", &tunnelFlag).
 		Bool("--no-install", &noInstall).
 		Bool("--force", &force).
 		Bool("--dry-run", &dryRun).
@@ -302,7 +332,14 @@ func runAliasAdd(args []string, stdout, stderr io.Writer) error {
 	if err := validateAliasBinary(binary); err != nil {
 		return err
 	}
-	server, err := aliasServerArg(serverFlag)
+	tunnel := strings.TrimSpace(tunnelFlag)
+	if err := validateAliasTunnel(tunnel); err != nil {
+		return err
+	}
+	// --server may be left out with --tunnel: the peer is then looked up on
+	// this machine's own Tunnel Service. Given, it names the address whose
+	// Tunnel Service hosts the peer.
+	server, err := aliasServerForAdd(serverFlag, tunnel)
 	if err != nil {
 		return err
 	}
@@ -328,7 +365,7 @@ func runAliasAdd(args []string, stdout, stderr io.Writer) error {
 	exists := readErr == nil
 	generated := exists && isGeneratedWrapper(string(content))
 
-	entry := aliasEntry{Name: name, Binary: binary, Server: server}
+	entry := aliasEntry{Name: name, Binary: binary, Server: server, Tunnel: tunnel}
 	if !noInstall && exists && !generated && !force {
 		return fmt.Errorf("%s exists and was not generated by %s alias; pass --force", display, active.Name)
 	}
@@ -337,7 +374,7 @@ func runAliasAdd(args []string, stdout, stderr io.Writer) error {
 	body := wrapperBody(bin, name)
 
 	if dryRun {
-		fmt.Fprintf(stdout, "[dry-run] would add alias %s → %s\n", name, server)
+		fmt.Fprintf(stdout, "[dry-run] would add alias %s → %s%s\n", name, server, aliasTunnelParen(tunnel))
 		if noInstall {
 			fmt.Fprintln(stdout, "[dry-run] would skip the wrapper (--no-install)")
 		} else {
@@ -356,7 +393,7 @@ func runAliasAdd(args []string, stdout, stderr io.Writer) error {
 
 	printAliasBinWarning(stderr, binWarn)
 	if noInstall {
-		fmt.Fprintf(stdout, "added alias %s → %s (no wrapper)\n", name, server)
+		fmt.Fprintf(stdout, "added alias %s → %s (no wrapper%s)\n", name, server, aliasTunnelNote(tunnel))
 	} else {
 		if _, err := installWrapper(binDir, home, entry, bin, force, false, stdout, stderr); err != nil {
 			return err
@@ -368,12 +405,14 @@ func runAliasAdd(args []string, stdout, stderr io.Writer) error {
 }
 
 func runAliasUpdate(args []string, stdout, stderr io.Writer) error {
-	var serverFlag, binaryFlag, binFlag string
-	var force, dryRun bool
+	var serverFlag, binaryFlag, binFlag, tunnelFlag string
+	var noTunnel, force, dryRun bool
 	args, err := flags.
 		String("--server", &serverFlag).
 		String("--binary", &binaryFlag).
 		String("--bin", &binFlag).
+		String("--tunnel", &tunnelFlag).
+		Bool("--no-tunnel", &noTunnel).
 		Bool("--force", &force).
 		Bool("--dry-run", &dryRun).
 		HelpFunc("-h,--help", func() { fmt.Fprint(stdout, aliasUpdateHelp) }).
@@ -420,6 +459,19 @@ func runAliasUpdate(args []string, stdout, stderr io.Writer) error {
 			updated.Binary = binary
 		}
 	}
+	if strings.TrimSpace(tunnelFlag) != "" && noTunnel {
+		return fmt.Errorf("--tunnel and --no-tunnel cannot be used together")
+	}
+	if strings.TrimSpace(tunnelFlag) != "" {
+		tunnel := strings.TrimSpace(tunnelFlag)
+		if err := validateAliasTunnel(tunnel); err != nil {
+			return err
+		}
+		updated.Tunnel = tunnel
+	}
+	if noTunnel {
+		updated.Tunnel = ""
+	}
 
 	binDir, home, err := aliasBinDir()
 	if err != nil {
@@ -436,6 +488,7 @@ func runAliasUpdate(args []string, stdout, stderr io.Writer) error {
 
 	serverChanged := updated.Server != previous.Server
 	binaryChanged := updated.Binary != previous.Binary
+	tunnelChanged := updated.Tunnel != previous.Tunnel
 	// The wrapper is only written when the exec target or the file name
 	// changes. A rename keeps the recorded exec target instead of silently
 	// re-resolving it; `alias install` is the explicit repair path.
@@ -452,7 +505,7 @@ func runAliasUpdate(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
-	if !serverChanged && !binaryChanged && !binChanged {
+	if !serverChanged && !binaryChanged && !binChanged && !tunnelChanged {
 		if dryRun {
 			fmt.Fprintf(stdout, "[dry-run] alias %s unchanged\n", name)
 			return nil
@@ -467,6 +520,9 @@ func runAliasUpdate(args []string, stdout, stderr io.Writer) error {
 		}
 		if binaryChanged {
 			fmt.Fprintf(stdout, "[dry-run] would update alias %s (binary: %s → %s)\n", name, previous.Binary, updated.Binary)
+		}
+		if tunnelChanged {
+			fmt.Fprintf(stdout, "[dry-run] would update alias %s (%s)\n", name, aliasTunnelChange(previous.Tunnel, updated.Tunnel))
 		}
 		if writeWrapper {
 			printWrapperDryRun(stdout, newDisplay, newExists, newGenerated, string(content), wrapperBody(bin, name))
@@ -490,6 +546,9 @@ func runAliasUpdate(args []string, stdout, stderr io.Writer) error {
 	}
 	if binaryChanged {
 		fmt.Fprintf(stdout, "updated alias %s (binary: %s → %s)\n", name, previous.Binary, updated.Binary)
+	}
+	if tunnelChanged {
+		fmt.Fprintf(stdout, "updated alias %s (%s)\n", name, aliasTunnelChange(previous.Tunnel, updated.Tunnel))
 	}
 
 	printAliasBinWarning(stderr, binWarn)
@@ -645,6 +704,7 @@ type aliasWhichJSON struct {
 	Installed bool   `json:"installed"`
 	Identical bool   `json:"identical"`
 	Server    string `json:"server"`
+	Tunnel    string `json:"tunnel,omitempty"`
 	TokenSet  bool   `json:"token_set"`
 	Exec      string `json:"exec"`
 }
@@ -736,6 +796,7 @@ func runAliasWhich(args []string, stdout, stderr io.Writer, globalAlias string) 
 			Installed: installed,
 			Identical: identical,
 			Server:    entry.Server,
+			Tunnel:    entry.Tunnel,
 			TokenSet:  tokenSet,
 			Exec:      execBin + " --alias " + entry.Name,
 		})
@@ -745,6 +806,9 @@ func runAliasWhich(args []string, stdout, stderr io.Writer, globalAlias string) 
 	fmt.Fprintf(tw, "alias\t%s\n", entry.Name)
 	fmt.Fprintf(tw, "binary\t%s (%s)\n", displayHomePath(home, path), state)
 	fmt.Fprintf(tw, "server\t%s\n", entry.Server)
+	if entry.Tunnel != "" {
+		fmt.Fprintf(tw, "tunnel\t%s\n", entry.Tunnel)
+	}
 	fmt.Fprintf(tw, "token\tdomain (%s)\n", tokenState)
 	fmt.Fprintf(tw, "exec\t%s --alias %s\n", execBin, entry.Name)
 	if !tokenSet {
@@ -827,7 +891,7 @@ func installWrapper(binDir, home string, a aliasEntry, bin string, force, dryRun
 	if _, err := localbin.WriteScript(binDir, a.Binary, body); err != nil {
 		return false, fmt.Errorf("write wrapper: %w", err)
 	}
-	fmt.Fprintf(stdout, "installed %s (alias %s → %s)\n", display, a.Name, a.Server)
+	fmt.Fprintf(stdout, "installed %s (alias %s → %s%s)\n", display, a.Name, a.Server, aliasTunnelNote(a.Tunnel))
 	return true, nil
 }
 
@@ -889,6 +953,36 @@ func ensureLocalBinPATH(home, binDir string, dryRun bool, stdout, stderr io.Writ
 		Stdout:  stdout,
 		Stderr:  stderr,
 	})
+}
+
+// aliasTunnelNote renders the ", tunnel <name>" note inside a parenthesised
+// route, or "" when no tunnel is recorded, so untunneled messages stay
+// byte-identical.
+func aliasTunnelNote(tunnel string) string {
+	if tunnel == "" {
+		return ""
+	}
+	return ", tunnel " + tunnel
+}
+
+// aliasTunnelParen renders " (tunnel <name>)" for a trailing note.
+func aliasTunnelParen(tunnel string) string {
+	if tunnel == "" {
+		return ""
+	}
+	return " (tunnel " + tunnel + ")"
+}
+
+// aliasTunnelChange words what an `alias update` did to the recorded tunnel.
+func aliasTunnelChange(previous, next string) string {
+	switch {
+	case next == "":
+		return "tunnel cleared"
+	case previous == "":
+		return "tunnel " + next
+	default:
+		return "tunnel: " + previous + " → " + next
+	}
 }
 
 // aliasNotFound renders the standard unknown-alias error.

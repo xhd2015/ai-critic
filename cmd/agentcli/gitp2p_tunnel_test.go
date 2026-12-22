@@ -674,8 +674,8 @@ func TestHTTPGitP2PEndpointDoAndStream(t *testing.T) {
 }
 
 // TestGitP2PCombineGlobalFlags: --tunnel and --user are accepted on either
-// side of the command, the two spellings must agree, and a malformed tunnel
-// name is refused.
+// side of the command, a tunnel recorded on an --alias fills in when the
+// subcommand names none, and two different names are always an error.
 func TestGitP2PCombineGlobalFlags(t *testing.T) {
 	parsed, err := parseGitP2PArgs([]string{"mirror", "--tunnel", "work.dev"})
 	if err != nil {
@@ -684,28 +684,47 @@ func TestGitP2PCombineGlobalFlags(t *testing.T) {
 	if parsed.Tunnel != "work.dev" {
 		t.Fatalf("tunnel = %q", parsed.Tunnel)
 	}
-
-	if err := combineGlobalGitP2PFlags(&parsed, "", ""); err != nil {
+	if err := combineGlobalGitP2PFlags(&parsed, ""); err != nil {
 		t.Fatalf("global flags absent: %v", err)
 	}
 	if parsed.Tunnel != "work.dev" {
 		t.Fatalf("the subcommand flag was dropped: %q", parsed.Tunnel)
 	}
-	if err := combineGlobalGitP2PFlags(&parsed, "work.dev", ""); err != nil {
+	if err := mergeGitP2PTunnel(&parsed, tunnelChoice{}); err != nil {
+		t.Fatalf("no inherited tunnel: %v", err)
+	}
+	if err := mergeGitP2PTunnel(&parsed, tunnelChoice{name: "work.dev"}); err != nil {
 		t.Fatalf("the same tunnel name twice: %v", err)
 	}
-	if err := combineGlobalGitP2PFlags(&parsed, "other", ""); err == nil || !strings.Contains(err.Error(), "given twice") {
+	if err := mergeGitP2PTunnel(&parsed, tunnelChoice{name: "other"}); err == nil || !strings.Contains(err.Error(), "given twice") {
 		t.Fatalf("conflicting tunnel names err = %v", err)
 	}
 
+	// An alias's recorded tunnel fills in when the subcommand names none.
+	inherited := gitP2PArgs{Action: "status"}
+	if err := mergeGitP2PTunnel(&inherited, tunnelChoice{name: "work.dev", alias: "xdev"}); err != nil {
+		t.Fatalf("inherited alias tunnel: %v", err)
+	}
+	if inherited.Tunnel != "work.dev" {
+		t.Fatalf("inherited tunnel = %q", inherited.Tunnel)
+	}
+	conflict, err := parseGitP2PArgs([]string{"status", "--tunnel", "prod"})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if err := mergeGitP2PTunnel(&conflict, tunnelChoice{name: "work.dev", alias: "xdev"}); err == nil || !strings.Contains(err.Error(), `--tunnel "prod" does not match tunnel "work.dev" recorded on alias "xdev"`) {
+		t.Fatalf("conflicting alias tunnel err = %v", err)
+	}
+
 	global := gitP2PArgs{Action: "status"}
-	if err := combineGlobalGitP2PFlags(&global, "work.dev", "modern-go"); err != nil {
-		t.Fatalf("global flags like remote-agent --tunnel work.dev --user modern-go gitp2p status: %v", err)
+	if err := combineGlobalGitP2PFlags(&global, "modern-go"); err != nil {
+		t.Fatalf("global --user like remote-agent --user modern-go gitp2p status: %v", err)
 	}
-	if global.Tunnel != "work.dev" || global.User != "modern-go" {
-		t.Fatalf("global flags = tunnel %q user %q", global.Tunnel, global.User)
+	if global.User != "modern-go" {
+		t.Fatalf("user = %q", global.User)
 	}
-	if err := combineGlobalGitP2PFlags(&global, "", "root"); err == nil || !strings.Contains(err.Error(), "--user was given twice") {
+	withSub := gitP2PArgs{Action: "status", User: "root"}
+	if err := combineGlobalGitP2PFlags(&withSub, "modern-go"); err == nil || !strings.Contains(err.Error(), "--user was given twice") {
 		t.Fatalf("conflicting user names err = %v", err)
 	}
 

@@ -12,7 +12,9 @@ func TestTunnelFlagConflicts(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"alias", []string{"--tunnel", "work.dev", "--alias", "x", "exec", "hostname"}, "--tunnel and --alias cannot be used together"},
+		// --alias is not a conflict: it names the server whose Tunnel Service
+		// the peer lives on. See TestAliasTunnelMustMatchTheFlags for the
+		// alias + --tunnel cases.
 		{"server", []string{"--tunnel", "work.dev", "--server", "https://x.example", "exec", "hostname"}, "--tunnel and --server cannot be used together"},
 		{"token", []string{"--tunnel", "work.dev", "--token", "tok", "exec", "hostname"}, "--tunnel and --token cannot be used together"},
 		{"non-exec", []string{"--tunnel", "work.dev", "ping"}, "--tunnel is only supported for the exec and gitp2p commands"},

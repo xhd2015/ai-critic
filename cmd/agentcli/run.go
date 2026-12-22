@@ -91,7 +91,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	if err := validateAliasFlagConflicts(aliasName, server, tokenSpecified); err != nil {
 		return err
 	}
-	if err := validateTunnelFlagConflicts(tunnelName, aliasName, server, tokenSpecified); err != nil {
+	if err := validateTunnelFlagConflicts(tunnelName, server, tokenSpecified); err != nil {
 		return err
 	}
 	activeAliasName = aliasName
@@ -122,6 +122,17 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	}
 	if tunnelName != "" && cmd != "exec" && cmd != "gitp2p" {
 		return fmt.Errorf("--tunnel is only supported for the exec and gitp2p commands (got %q)", cmd)
+	}
+	// The tunnel this invocation routes through: --tunnel names it directly, or
+	// an --alias may have recorded one. Only the commands that support a tunnel
+	// look; the rest keep talking to their server directly.
+	var choice tunnelChoice
+	if cmd == "exec" || cmd == "gitp2p" {
+		var terr error
+		choice, terr = resolveTunnelChoice(tunnelName, aliasName)
+		if terr != nil {
+			return terr
+		}
 	}
 
 	resolve := func() (*client.Client, error) {
@@ -177,7 +188,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	case "local":
 		return runLocal(rest)
 	case "exec":
-		return runExec(resolve, rest, execInherited{User: execUser, Credentials: execCreds, Dir: execDir, Tunnel: tunnelName})
+		return runExec(resolve, rest, execInherited{User: execUser, Credentials: execCreds, Dir: execDir, Tunnel: choice.name, TunnelAlias: choice.alias})
 	case "request":
 		return runRequest(resolve, rest)
 	case "bash":
@@ -190,7 +201,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 		}
 		return runTerminals(rest)
 	case "gitp2p":
-		return runGitP2P(resolve, tunnelName, execUser, rest)
+		return runGitP2P(resolve, choice, execUser, rest)
 	case gitp2pPeerCommand:
 		// Hidden: the peer side of `gitp2p --tunnel`, run on the tunnel peer
 		// through the Tunnel Service. It speaks the helper protocol on
@@ -276,24 +287,79 @@ func validateAliasFlagConflicts(aliasName, server string, tokenSpecified bool) e
 
 // validateTunnelFlagConflicts rejects --tunnel combined with any flag that
 // picks a different server or credential: --tunnel names a peer registered on
-// the server this invocation already targets.
-func validateTunnelFlagConflicts(tunnelName, aliasName, server string, tokenSpecified bool) error {
-	if tunnelName == "" {
-		return nil
-	}
-	if aliasName != "" {
-		return fmt.Errorf("--tunnel and --alias cannot be used together")
-	}
-	if server != "" {
-		return fmt.Errorf("--tunnel and --server cannot be used together")
-	}
-	if tokenSpecified {
-		return fmt.Errorf("--tunnel and --token cannot be used together")
-	}
-	if tunnelName != "" && !tunnelauth.ValidName(tunnelName) {
-		return fmt.Errorf("invalid tunnel name %q", tunnelName)
+// the server this invocation already targets. --alias is not a conflict — the
+// alias names the server, so its Tunnel Service is exactly where the peer is
+// looked for; when the alias also records a tunnel the two must agree.
+func validateTunnelFlagConflicts(tunnelName, server string, tokenSpecified bool) error {
+	if tunnelName != "" {
+		if server != "" {
+			return fmt.Errorf("--tunnel and --server cannot be used together")
+		}
+		if tokenSpecified {
+			return fmt.Errorf("--tunnel and --token cannot be used together")
+		}
+		if !tunnelauth.ValidName(tunnelName) {
+			return fmt.Errorf("invalid tunnel name %q", tunnelName)
+		}
 	}
 	return nil
+}
+
+// tunnelChoice is the tunnel one invocation routes through, and where it came
+// from: named by --tunnel, or recorded on an alias. Both may be present only
+// when they name the same peer.
+type tunnelChoice struct {
+	name string
+	// alias is the alias that recorded the tunnel; "" when --tunnel named it.
+	alias string
+}
+
+// fromFlag reports that --tunnel named the tunnel directly.
+func (c tunnelChoice) fromFlag() bool { return c.alias == "" }
+
+// resolveTunnelChoice settles the tunnel of an invocation whose command accepts
+// one: --tunnel names it, else the alias's recorded tunnel applies, else none.
+// When both name a tunnel they must name the same peer — two different names
+// are an error rather than a silent pick. An unknown alias is left for
+// resolveClient to report, and an alias without a tunnel leaves --tunnel as the
+// only name.
+func resolveTunnelChoice(explicitTunnel, aliasName string) (tunnelChoice, error) {
+	if aliasName == "" {
+		return tunnelChoice{name: explicitTunnel}, nil
+	}
+	store, err := loadAliasStore()
+	if err != nil {
+		return tunnelChoice{}, err
+	}
+	entry := store.Find(aliasName)
+	if entry == nil {
+		return tunnelChoice{name: explicitTunnel}, nil
+	}
+	recorded := strings.TrimSpace(entry.Tunnel)
+	if explicitTunnel != "" {
+		if recorded == "" || recorded == explicitTunnel {
+			return tunnelChoice{name: explicitTunnel}, nil
+		}
+		return tunnelChoice{}, tunnelMismatchError(explicitTunnel, tunnelChoice{name: recorded, alias: aliasName})
+	}
+	if recorded == "" {
+		return tunnelChoice{}, nil
+	}
+	if err := validateAliasTunnel(recorded); err != nil {
+		return tunnelChoice{}, fmt.Errorf("alias %q: %w", aliasName, err)
+	}
+	return tunnelChoice{name: recorded, alias: aliasName}, nil
+}
+
+// tunnelMismatchError reports --tunnel and an alias-recorded tunnel that name
+// different peers. The message says which alias holds which name, because the
+// fix is to drop the flag or to update the alias.
+func tunnelMismatchError(explicit string, from tunnelChoice) error {
+	if from.alias != "" {
+		return fmt.Errorf("--tunnel %q does not match tunnel %q recorded on alias %q (omit --tunnel, or run '%s alias update %s --tunnel %s')",
+			explicit, from.name, from.alias, active.Name, from.alias, explicit)
+	}
+	return fmt.Errorf("--tunnel was given twice with different names (%q and %q)", explicit, from.name)
 }
 
 // resolveClient builds the API client for one invocation. An alias names the

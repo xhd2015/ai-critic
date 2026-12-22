@@ -54,7 +54,9 @@ Options:
                 the server: the peer serves the same API as its own account, so
                 "~" is the peer's home and --user must be left out or name that
                 account. The peer needs no inbound connection: it is already
-                registered on the server this command targets
+                registered on the server this command targets. An --alias that
+                records a tunnel uses it when --tunnel is not given; both may be
+                given only when they name the same peer
   --no-children (sync/status) do not touch the nested checkouts this one contains
   --exclude PAT skip this path prefix (repeatable); defaults: .build/ artifacts/
                 node_modules/ dist/
@@ -180,17 +182,11 @@ func parseGitP2PArgs(args []string) (gitP2PArgs, error) {
 	return out, nil
 }
 
-// combineGlobalGitP2PFlags merges the two spellings of --tunnel and --user:
-// the global flags before the command (remote-agent --tunnel work.dev gitp2p
-// mirror) and gitp2p's own flags after it (remote-agent gitp2p mirror --tunnel
-// work.dev). Naming two different values is an error rather than a silent pick.
-func combineGlobalGitP2PFlags(parsed *gitP2PArgs, tunnelName, user string) error {
-	if tunnelName != "" {
-		if parsed.Tunnel != "" && parsed.Tunnel != tunnelName {
-			return fmt.Errorf("--tunnel was given twice with different names (%q and %q)", tunnelName, parsed.Tunnel)
-		}
-		parsed.Tunnel = tunnelName
-	}
+// combineGlobalGitP2PFlags merges the two spellings of --user: the global flag
+// before the command (remote-agent --user modern-go gitp2p mirror) and gitp2p's
+// own flag after it (remote-agent gitp2p mirror --user modern-go). Naming two
+// different values is an error rather than a silent pick.
+func combineGlobalGitP2PFlags(parsed *gitP2PArgs, user string) error {
 	if user != "" {
 		if parsed.User != "" && parsed.User != user {
 			return fmt.Errorf("--user was given twice with different names (%q and %q)", user, parsed.User)
@@ -198,6 +194,23 @@ func combineGlobalGitP2PFlags(parsed *gitP2PArgs, tunnelName, user string) error
 		parsed.User = user
 	}
 	return nil
+}
+
+// mergeGitP2PTunnel folds the tunnel of the invocation — --tunnel before the
+// command, or the tunnel an --alias recorded — together with gitp2p's own
+// --tunnel flag. A second name that differs is an error, never a silent pick.
+func mergeGitP2PTunnel(parsed *gitP2PArgs, inherited tunnelChoice) error {
+	if inherited.name == "" {
+		return nil
+	}
+	if parsed.Tunnel == "" {
+		parsed.Tunnel = inherited.name
+		return nil
+	}
+	if parsed.Tunnel == inherited.name {
+		return nil
+	}
+	return tunnelMismatchError(parsed.Tunnel, inherited)
 }
 
 // exitCodeForState maps a comparison outcome onto the documented exit code.
@@ -214,10 +227,11 @@ func exitCodeForState(state gitp2p.State) (int, bool) {
 	}
 }
 
-// runGitP2P implements `remote-agent gitp2p`. tunnelName and user are the
-// global --tunnel and --user flags; the gitp2p parser accepts its own
-// spellings of both.
-func runGitP2P(resolve func() (*client.Client, error), tunnelName, user string, args []string) error {
+// runGitP2P implements `remote-agent gitp2p`. inherited is the invocation's
+// tunnel (--tunnel before the command, or the tunnel an --alias recorded) and
+// user is the global --user flag; the gitp2p parser accepts its own spellings
+// of both.
+func runGitP2P(resolve func() (*client.Client, error), inherited tunnelChoice, user string, args []string) error {
 	if wantsHelp(args) {
 		fmt.Print(gitp2pHelp)
 		return nil
@@ -226,7 +240,10 @@ func runGitP2P(resolve func() (*client.Client, error), tunnelName, user string, 
 	if err != nil {
 		return err
 	}
-	if err := combineGlobalGitP2PFlags(&parsed, tunnelName, user); err != nil {
+	if err := combineGlobalGitP2PFlags(&parsed, user); err != nil {
+		return err
+	}
+	if err := mergeGitP2PTunnel(&parsed, inherited); err != nil {
 		return err
 	}
 	if err := resolveLocalPath(&parsed); err != nil {

@@ -29,8 +29,9 @@ needs no separator. A leading '--' is accepted and ignored.
 Options (must come before the command):
   --tunnel NAME                  run the command on a peer registered on the
                                  server's Tunnel Service instead of on the
-                                 server itself (cannot be combined with
-                                 --alias, --server or --token).
+                                 server itself (cannot be combined with --server
+                                 or --token; an --alias may record a tunnel, and
+                                 an explicit --tunnel must match it).
   --user NAME                    run as that remote user through a login shell.
                                  The argv is forwarded element-for-element
                                  (/sbin/runuser -u NAME -- bash -lc
@@ -82,6 +83,11 @@ type execInherited struct {
 	// Tunnel names a peer registered on the server's Tunnel Service. Empty
 	// means a direct server exec.
 	Tunnel string
+	// TunnelAlias names the alias that recorded Tunnel, "" when --tunnel named
+	// it directly. An interactive session cannot go through a tunnel, and an
+	// alias is a user asking for that server rather than for a tunnel, so it
+	// falls back to a direct session with a note; an explicit --tunnel refuses.
+	TunnelAlias string
 }
 
 type execFlags struct {
@@ -342,10 +348,10 @@ func runExec(resolve func() (*client.Client, error), args []string, inh execInhe
 	}
 
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
-	if interactive && inh.Tunnel != "" {
-		return fmt.Errorf("exec: --tunnel does not support interactive PTY sessions; pipe stdin instead")
-	}
 	if interactive {
+		if tunnelErr := applyInteractiveTunnel(inh.Tunnel, inh.TunnelAlias, os.Stderr); tunnelErr != nil {
+			return tunnelErr
+		}
 		return runExecInteractive(resolve, argv, flags.User, creds)
 	}
 
@@ -382,6 +388,24 @@ func runExec(resolve func() (*client.Client, error), args []string, inh execInhe
 		// Report the remote exit code: the binary maps it to os.Exit, an
 		// in-process embedder (RunRemote) maps it to its own exit status.
 		return &ExitError{Code: normalizeExitCode(exitCode)}
+	}
+	return nil
+}
+
+// applyInteractiveTunnel settles what an interactive 'exec' does with the
+// invocation's tunnel. A PTY cannot cross a tunnel, so an explicit --tunnel is
+// refused; a tunnel recorded on an --alias falls back to a direct session with a
+// note, because the alias names the server and a live session is what the user
+// asked for.
+func applyInteractiveTunnel(tunnel, alias string, stderr io.Writer) error {
+	if tunnel == "" {
+		return nil
+	}
+	if alias == "" {
+		return fmt.Errorf("exec: --tunnel does not support interactive PTY sessions; pipe stdin instead")
+	}
+	if stderr != nil {
+		fmt.Fprintf(stderr, "note: alias %q records tunnel %q; an interactive session runs directly on the server\n", alias, tunnel)
 	}
 	return nil
 }
