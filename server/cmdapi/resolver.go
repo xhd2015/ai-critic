@@ -28,6 +28,7 @@ var (
 	loadProjectRoots    = loadConfiguredProjectRoots
 	projectRootsVersion = configuredProjectRootsVersion
 	loadWorktrees       = projects.GetWorktreesForProject
+	userHomeDir         = os.UserHomeDir
 )
 
 var projectRootsCache = &struct {
@@ -199,6 +200,23 @@ func scopeWithin(canon string, roots []string) (models.Scope, bool) {
 	return models.Scope{}, false
 }
 
+func homeRoot() string {
+	home, err := userHomeDir()
+	if err != nil {
+		return ""
+	}
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return ""
+	}
+	home = canonicalPath(home)
+	// Never turn a misconfigured root home into a whole-filesystem allowlist.
+	if home == string(filepath.Separator) {
+		return ""
+	}
+	return home
+}
+
 func resolveScopeForDir(dir string, roots []string) (models.Scope, error) {
 	if scope, ok := scopeWithin(canonicalPath(dir), roots); ok {
 		return scope, nil
@@ -218,6 +236,9 @@ func resolveDirScope(_ context.Context, target models.Target) (models.Scope, err
 		return models.Scope{}, err
 	}
 	canon := canonicalPath(dir)
+	if home := homeRoot(); home != "" && withinRoot(canon, home) {
+		return scopeForDir(canon), nil
+	}
 	projectsList, err := projectRoots()
 	if err != nil {
 		return models.Scope{}, err

@@ -66,10 +66,32 @@ func TestResolveDirScopeUsesRoots(t *testing.T) {
 	}
 }
 
+func TestResolveDirScopeAllowsHome(t *testing.T) {
+	home := t.TempDir()
+	sub := filepath.Join(home, "workspace")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	setTestRoots(t, nil, "test-home-scope")
+	stubHome(t, home)
+
+	for _, dir := range []string{home, sub} {
+		scope, err := resolveDirScope(context.Background(), models.Target{Dir: dir})
+		if err != nil || scope.FixedDir != canonicalPath(dir) {
+			t.Fatalf("home scope %q: %+v %v", dir, scope, err)
+		}
+	}
+	if _, err := resolveDirScope(context.Background(), models.Target{Dir: outside}); err == nil {
+		t.Fatal("directory outside home accepted without a project")
+	}
+}
+
 func TestWorktreeRootsCached(t *testing.T) {
 	projectRoot := t.TempDir()
 	worktree := t.TempDir()
 	calls := 0
+	stubHome(t, t.TempDir())
 
 	oldLoad := loadProjectRoots
 	oldVersion := projectRootsVersion
@@ -109,6 +131,7 @@ func TestProjectRootsRefreshOnVersionChange(t *testing.T) {
 	rootOne := t.TempDir()
 	rootTwo := t.TempDir()
 	version := "v1"
+	stubHome(t, t.TempDir())
 
 	oldLoad := loadProjectRoots
 	oldVersion := projectRootsVersion
@@ -206,8 +229,34 @@ func TestCmdAPIRoutes(t *testing.T) {
 	}
 }
 
+func TestCmdAPIRoutesWithHomeDir(t *testing.T) {
+	home := t.TempDir()
+	oldData := config.DataDir
+	config.DataDir = t.TempDir()
+	setTestRoots(t, nil, "test-home-api")
+	stubHome(t, home)
+	t.Cleanup(func() { config.DataDir = oldData })
+
+	mux := http.NewServeMux()
+	RegisterAPI(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cmd/commands?dir="+url.QueryEscape(home), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("home commands = %d %s", rec.Code, rec.Body.String())
+	}
+	var catalog models.Catalog
+	if err := json.Unmarshal(rec.Body.Bytes(), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if catalog.Cwd == nil || catalog.Cwd.Cwd != canonicalPath(home) {
+		t.Fatalf("home catalog cwd = %+v", catalog.Cwd)
+	}
+}
+
 func setTestRoots(t *testing.T, roots []string, version string) {
 	t.Helper()
+	stubHome(t, t.TempDir())
 	oldLoad := loadProjectRoots
 	oldVersion := projectRootsVersion
 	oldWorktrees := loadWorktrees
@@ -223,4 +272,11 @@ func setTestRoots(t *testing.T, roots []string, version string) {
 		loadWorktrees = oldWorktrees
 		resetRootsCache()
 	})
+}
+
+func stubHome(t *testing.T, home string) {
+	t.Helper()
+	oldHome := userHomeDir
+	userHomeDir = func() (string, error) { return home, nil }
+	t.Cleanup(func() { userHomeDir = oldHome })
 }
