@@ -74,7 +74,8 @@ test('resume replaces stale OPEN socket; late old callbacks cannot corrupt state
     assert.equal(h.states.at(-1), 'connected');
     t.mock.timers.tick(1000);
     assert.equal(h.sockets.length, 2);
-    assert.deepEqual(h.sockets.flatMap(s => s.sent), []);
+    assert.deepEqual(h.sockets[0].sent, ['{"type":"detach_keep"}']);
+    assert.deepEqual(h.sockets[1].sent, []);
 });
 
 test('missing heartbeat pong recovers a half-open socket automatically', t => {
@@ -126,6 +127,24 @@ test('dispose detaches with detach_keep instead of reaping the shell', t => {
     h.sockets[0].sent.length = 0;
     h.conn.dispose();
     assert.deepEqual(h.sockets[0].sent, ['{"type":"detach_keep"}']);
+    assert.equal(h.sockets[0].readyState, 3);
+});
+
+test('reconnect detaches a live socket with detach_keep before replacing it', t => {
+    const h = setup(t);
+    h.ready(h.sockets[0]);
+    h.sockets[0].sent.length = 0;
+    h.conn.reconnect();
+    assert.deepEqual(h.sockets[0].sent, ['{"type":"detach_keep"}']);
+    assert.equal(h.sockets[0].readyState, 3);
+    assert.equal(h.sockets.length, 2);
+});
+
+test('a terminal session end closes without detach_keep', t => {
+    const h = setup(t, { sessionId: 'session-5' });
+    h.sockets[0].open();
+    h.sockets[0].message({ type: 'session_state', status: 'exited' });
+    assert.deepEqual(h.sockets[0].sent, []);
     assert.equal(h.sockets[0].readyState, 3);
 });
 

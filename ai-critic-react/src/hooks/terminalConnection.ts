@@ -44,7 +44,9 @@ export class TerminalConnection {
     start() {
         if (this.disposed || this.terminal) return;
         this.clearTimers();
-        this.invalidateSocket();
+        // Replacing a still-open socket (for example on resume) must release
+        // the writer claim without reaping the shell.
+        this.invalidateSocket(true);
         const generation = this.generation;
         this.setState(this.sessionId || this.attempt ? 'reconnecting' : 'connecting');
         let socket: WebSocket;
@@ -142,16 +144,9 @@ export class TerminalConnection {
         // Unmounting a Terminal pane (for example when switching to the Cmd
         // workspace) must not reap the shell: tell ptywrap to keep the child
         // and release the writer claim. Explicit tab close still uses DELETE.
-        if (this.socket?.readyState === 1) {
-            try {
-                this.socket.send(JSON.stringify({ type: 'detach_keep' }));
-            } catch {
-                // Socket closed between the check and send; close below cleans up.
-            }
-        }
         this.disposed = true;
         this.clearTimers();
-        this.invalidateSocket();
+        this.invalidateSocket(true);
     }
 
     private setState(state: TerminalConnectionState) {
@@ -191,11 +186,18 @@ export class TerminalConnection {
         this.clearDeadline();
     }
 
-    private invalidateSocket() {
+    private invalidateSocket(keepChild = false) {
         ++this.generation;
         const socket = this.socket;
         this.socket = null;
         if (socket) {
+            if (keepChild && socket.readyState === 1) {
+                try {
+                    socket.send(JSON.stringify({ type: 'detach_keep' }));
+                } catch {
+                    // Socket closed between the check and send; close below cleans up.
+                }
+            }
             // Leave session deletion to explicit REST DELETE. In particular no
             // "unused session" heuristic on refresh, cleanup, or network failure.
             socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
