@@ -6,8 +6,8 @@
       "name": "ai-critic-react",
       "dependencies": {
         "@monaco-editor/react": "^4.7.0",
-        "@xhd2015/dot-pkgs-react-cmd": "github:xhd2015/dot-pkgs#v0.0.32",
-        "@xhd2015/dot-pkgs-react-terminal": "github:xhd2015/dot-pkgs#v0.0.32",
+        "@xhd2015/dot-pkgs-react-cmd": "github:xhd2015/dot-pkgs#v0.0.34",
+        "@xhd2015/dot-pkgs-react-terminal": "github:xhd2015/dot-pkgs#v0.0.34",
         "@xterm/addon-fit": "^0.11.0",
         "@xterm/xterm": "^6.0.0",
         "react": "^19.2.0",
@@ -362,9 +362,9 @@
 
     "@vitejs/plugin-react": ["@vitejs/plugin-react@5.1.2", "", { "dependencies": { "@babel/core": "^7.28.5", "@babel/plugin-transform-react-jsx-self": "^7.27.1", "@babel/plugin-transform-react-jsx-source": "^7.27.1", "@rolldown/pluginutils": "1.0.0-beta.53", "@types/babel__core": "^7.20.5", "react-refresh": "^0.18.0" }, "peerDependencies": { "vite": "^4.2.0 || ^5.0.0 || ^6.0.0 || ^7.0.0" } }, "sha512-EcA07pHJouywpzsoTUqNh5NwGayl2PPVEJKUSinGGSxFGYn+shYbqMGBg6FXDqgXum9Ou/ecb+411ssw8HImJQ=="],
 
-    "@xhd2015/dot-pkgs-react-cmd": ["@xhd2015/dot-pkgs-react-diagrams@github:xhd2015/dot-pkgs#1f8bc0a", { "dependencies": { "@dagrejs/dagre": "^3.1.1", "@maxgraph/core": "^0.25.0", "@xterm/addon-fit": "^0.10.0", "@xterm/addon-web-links": "^0.11.0", "@xterm/xterm": "^5.5.0", "d3": "^7.9.0", "fflate": "^0.8.3", "mermaid": "^11.10.1" }, "peerDependencies": { "react": ">=18", "react-dom": ">=18" } }, "xhd2015-dot-pkgs-1f8bc0a", "sha512-QTi1oJWqfTIyj4SAbU7N4L/90wpi7yUdbOb+zoDBlU5STrUxXQszLhH8b+m1E/BoKedDk7OHaUKeBg1bWnMMWQ=="],
+    "@xhd2015/dot-pkgs-react-cmd": ["@xhd2015/dot-pkgs-react-diagrams@github:xhd2015/dot-pkgs#3ba8068", { "dependencies": { "@dagrejs/dagre": "^3.1.1", "@maxgraph/core": "^0.25.0", "@xterm/addon-fit": "^0.10.0", "@xterm/addon-web-links": "^0.11.0", "@xterm/xterm": "^5.5.0", "d3": "^7.9.0", "fflate": "^0.8.3", "mermaid": "^11.10.1" }, "peerDependencies": { "react": ">=18", "react-dom": ">=18" } }, "xhd2015-dot-pkgs-3ba8068", "sha512-3S/h8ZKvLiPJFmmIjXHyQUBZHMAmPK8rQt91hRUb9TMxjrqcksa4+dbrsWQpeRBRZekJoO+9vx/EsUuOpjmx9Q=="],
 
-    "@xhd2015/dot-pkgs-react-terminal": ["@xhd2015/dot-pkgs-react-diagrams@github:xhd2015/dot-pkgs#1f8bc0a", { "dependencies": { "@dagrejs/dagre": "^3.1.1", "@maxgraph/core": "^0.25.0", "@xterm/addon-fit": "^0.10.0", "@xterm/addon-web-links": "^0.11.0", "@xterm/xterm": "^5.5.0", "d3": "^7.9.0", "fflate": "^0.8.3", "mermaid": "^11.10.1" }, "peerDependencies": { "react": ">=18", "react-dom": ">=18" } }, "xhd2015-dot-pkgs-1f8bc0a", "sha512-QTi1oJWqfTIyj4SAbU7N4L/90wpi7yUdbOb+zoDBlU5STrUxXQszLhH8b+m1E/BoKedDk7OHaUKeBg1bWnMMWQ=="],
+    "@xhd2015/dot-pkgs-react-terminal": ["@xhd2015/dot-pkgs-react-diagrams@github:xhd2015/dot-pkgs#3ba8068", { "dependencies": { "@dagrejs/dagre": "^3.1.1", "@maxgraph/core": "^0.25.0", "@xterm/addon-fit": "^0.10.0", "@xterm/addon-web-links": "^0.11.0", "@xterm/xterm": "^5.5.0", "d3": "^7.9.0", "fflate": "^0.8.3", "mermaid": "^11.10.1" }, "peerDependencies": { "react": ">=18", "react-dom": ">=18" } }, "xhd2015-dot-pkgs-3ba8068", "sha512-3S/h8ZKvLiPJFmmIjXHyQUBZHMAmPK8rQt91hRUb9TMxjrqcksa4+dbrsWQpeRBRZekJoO+9vx/EsUuOpjmx9Q=="],
 
     "@xterm/addon-fit": ["@xterm/addon-fit@0.11.0", "", {}, "sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g=="],
 
