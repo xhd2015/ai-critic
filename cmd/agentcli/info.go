@@ -16,6 +16,8 @@ import (
 	"github.com/xhd2015/ai-critic/client"
 	"github.com/xhd2015/ai-critic/cmd/agentcli/streamcmd"
 	lessflags "github.com/xhd2015/less-flags"
+
+	"github.com/xhd2015/ai-critic/cmd/agentcli/testhooks"
 )
 
 const infoHelp = `Usage: remote-agent info <command> [OPTIONS]
@@ -667,10 +669,11 @@ func sanitizeServerID(raw string) string {
 	return raw
 }
 
-// expandHome expands a leading "~" so a shell-less caller gets the same path.
+// expandHome expands a leading "~" so a shell-less caller gets the same path,
+// resolved against the CLI's home (an embedder or a test may scope it).
 func expandHome(path string) string {
 	if path == "~" || strings.HasPrefix(path, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
+		if home, err := testhooks.UserHomeDir(); err == nil {
 			return filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(path, "~"), "/"))
 		}
 	}

@@ -366,14 +366,16 @@ func tunnelMismatchError(explicit string, from tunnelChoice) error {
 // server, so its token comes from the saved domain for that server.
 func resolveClient(server string, port int, token string, tokenSpecified bool, aliasName string) (*client.Client, error) {
 	if seededRemote != nil {
-		// Embedder-supplied remote wins over flags, aliases and config.
+		// Embedder-supplied remote wins over flags, aliases and config. A
+		// resolver only answers the server and token, so it must not drop the
+		// host's other settings (DataDir, GitP2P) by returning a bare Remote.
 		rc := *seededRemote
 		if rc.Resolve != nil {
 			resolved, rerr := rc.Resolve()
 			if rerr != nil {
 				return nil, rerr
 			}
-			rc = resolved
+			rc.Server, rc.Token = resolved.Server, resolved.Token
 		}
 		return client.New(rc.Server, rc.Token), nil
 	}

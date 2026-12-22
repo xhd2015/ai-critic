@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/xhd2015/ai-critic/client"
+	"github.com/xhd2015/ai-critic/cmd/agentcli/testhooks"
 	"github.com/xhd2015/ai-critic/server/tunnelauth"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/gitp2p"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/pathfmt"
@@ -88,6 +89,12 @@ to this machine. The server path is always a worktree: the first sync makes it
 one from a cached clone, later syncs are incremental. Symlinks travel as
 symlinks, with a relative target (an absolute one names a path that does not
 exist on the other machine); git-ignored files never travel.
+
+This machine keeps its own identity and cache in ~/.ai-critic: owner_id and
+where the cache lives are recorded in <profile>-gitp2p.json, the cache itself
+in gitp2p-scratch beside it. A host that embeds this CLI (devnet) passes its own
+paths instead, so each host owns its state; an old devnet home is read once to
+keep an existing owner_id and cache.
 
 A sync never discards work that exists only on the server: it refuses unless the
 server's working tree is untouched, or holds exactly what a previous sync put
@@ -1413,13 +1420,14 @@ func excludesWithDefaults(user []string) []string {
 	return out
 }
 
-// devnetHomeDir is where devnet keeps its per-machine config and scratch
-// cache: $DEVNET_HOME, else ~/.devnet.
+// devnetHomeDir is devnet's per-machine directory: $DEVNET_HOME, else
+// ~/.devnet. gitp2p reads it once, to migrate the owner id and cache entries a
+// machine recorded before its store moved into ~/.ai-critic.
 func devnetHomeDir() string {
-	if home := strings.TrimSpace(os.Getenv("DEVNET_HOME")); home != "" {
+	if home := strings.TrimSpace(os.Getenv(legacyDevnetHomeEnv)); home != "" {
 		return home
 	}
-	userHome, err := os.UserHomeDir()
+	userHome, err := testhooks.UserHomeDir()
 	if err != nil || strings.TrimSpace(userHome) == "" {
 		return ""
 	}
@@ -1430,12 +1438,15 @@ func devnetHomeDir() string {
 // receives objects this machine does not have. Keeping it between runs means a
 // repeated sync only transfers what is new instead of the whole history.
 func scratchCacheDir(local, remote string) string {
-	home := devnetHomeDir()
-	if home == "" {
+	opts := gitp2pOptionsOf()
+	base := gitp2pScratchBase(opts)
+	if base == "" {
 		return ""
 	}
 	sum := sha1.Sum([]byte(local + "\x00" + remote))
-	return filepath.Join(home, "gitp2p-scratch", fmt.Sprintf("%x", sum[:8]))
+	key := fmt.Sprintf("%x", sum[:8])
+	migrateScratchEntry(opts, base, key)
+	return filepath.Join(base, key)
 }
 
 func resolveLocalPath(parsed *gitP2PArgs) error {
@@ -1508,8 +1519,9 @@ func hostname() string {
 	return h
 }
 
-// readOwnerIDConfig reads the owner_id from devnet's per-machine config.
-// A missing file is not an error: the caller falls back to the hostname.
+// readOwnerIDConfig reads the owner_id from an old per-machine config (devnet's
+// home is the default). A missing file is not an error: the caller falls back
+// to the next source.
 func readOwnerIDConfig(home string) (string, error) {
 	if home == "" {
 		return "", nil
@@ -1531,19 +1543,10 @@ func readOwnerIDConfig(home string) (string, error) {
 	return strings.TrimSpace(cfg.OwnerID), nil
 }
 
-// ownerID is the identity recorded as the owner of a remote worktree.
-// Resolution order: DEVNET_OWNER_ID, ~/.devnet/config.json owner_id, hostname.
+// ownerID is the identity recorded as the owner of a remote worktree; see
+// gitp2pOwnerID for the resolution order.
 func ownerID() string {
-	if id := strings.TrimSpace(os.Getenv("DEVNET_OWNER_ID")); id != "" {
-		return id
-	}
-	id, err := readOwnerIDConfig(devnetHomeDir())
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
-	} else if id != "" {
-		return id
-	}
-	return hostname()
+	return gitp2pOwnerID(gitp2pOptionsOf())
 }
 
 // portableSource is the checkout path recorded as the owner: home-relative so

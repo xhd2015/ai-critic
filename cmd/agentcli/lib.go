@@ -31,6 +31,41 @@ type Remote struct {
 	// DataDir is the host's data directory, used where the CLI saves something
 	// for the current server (`info --save`). Empty means ~/.ai-critic.
 	DataDir string
+
+	// GitP2P names where gitp2p keeps this machine's identity and cache. The
+	// zero value keeps the CLI's own defaults (~/.ai-critic), which is what the
+	// standalone remote-agent binary uses; an embedder that owns its own state
+	// directory passes its paths here, so the two agree on one owner id and
+	// never write into each other's home.
+	GitP2P GitP2POptions
+}
+
+// GitP2POptions overrides gitp2p's machine-local locations. Every field is
+// optional; empty means the default named in the comment.
+type GitP2POptions struct {
+	// ConfigFile holds version, owner_id and scratch_dir.
+	// Default: ~/.ai-critic/<profile>-gitp2p.json
+	ConfigFile string
+	// OwnerID is the identity recorded as the owner of a remote worktree. It is
+	// compared with the record on the remote, so two machines sharing an id
+	// would read each other's checkouts as their own.
+	// Default: GITP2P_OWNER_ID, the config's owner_id, an old devnet record
+	// (migrated once), then the hostname.
+	OwnerID string
+	// ScratchDir is the cache root, one repository per local/remote pair below
+	// it. Default: the config's scratch_dir, else gitp2p-scratch beside the
+	// config file.
+	ScratchDir string
+	// LegacyHomes are old per-machine directories read once to migrate an owner
+	// id and existing cache entries. Default: devnet's home, so a machine that
+	// synced before the store moved keeps its identity and cache.
+	LegacyHomes []string
+	// IgnoreLegacy turns that compatibility read off.
+	IgnoreLegacy bool
+	// DisableOwnerIDSeed stops writing a migrated owner id back into ConfigFile.
+	// An embedder whose own config already holds the id sets it: its file stays
+	// the single source of truth.
+	DisableOwnerIDSeed bool
 }
 
 // ExitError reports the remote process exit code. The remote-agent binary
