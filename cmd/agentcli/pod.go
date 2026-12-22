@@ -1616,7 +1616,7 @@ func podApplyCheckouts(cli *client.Client, spec *podSpec, dryRun bool) []error {
 				args = append(args, "--dry-run")
 			}
 			args = append(args, "mirror")
-			if err := runGitP2P(resolve, args); err != nil {
+			if err := runGitP2P(resolve, "", "", args); err != nil {
 				errs = append(errs, fmt.Errorf("checkout %s: %w", c.Local, err))
 			}
 		}

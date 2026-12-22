@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/xhd2015/ai-critic/server/tunnel"
@@ -68,4 +69,23 @@ func (c *Client) TunnelExec(tunnelName string, req ExecRequest, handler ExecHand
 		return 0, readAPIError(resp)
 	}
 	return consumeExecEvents(resp.Body, handler)
+}
+
+// TunnelExecArgv runs argv on a registered tunnel peer and writes its stdout
+// and stderr to the supplied writers. It is the argv-only form used by
+// structured peer protocols (for example gitp2p's helper), where the caller
+// does not need the exec command's user/tmp-credential wrapping.
+func (c *Client) TunnelExecArgv(tunnelName string, argv []string, stdin []byte, stdout, stderr io.Writer) (int, error) {
+	return c.TunnelExec(tunnelName, ExecRequest{Argv: argv, Stdin: stdin}, func(ev ExecEvent) {
+		switch ev.Type {
+		case "stdout":
+			if stdout != nil {
+				_, _ = io.WriteString(stdout, ev.Data)
+			}
+		case "stderr":
+			if stderr != nil {
+				_, _ = io.WriteString(stderr, ev.Data)
+			}
+		}
+	})
 }

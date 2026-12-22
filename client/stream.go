@@ -3,6 +3,7 @@ package client
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -74,26 +75,42 @@ type StreamRawBody struct {
 }
 
 func (c *Client) consumeStream(method, path string, body any, onEvent func(StreamEvent, map[string]any) error) error {
-	var bodyReader io.Reader
-	contentType := ""
-	if body != nil {
-		if raw, ok := body.(StreamRawBody); ok {
-			bodyReader = raw.Reader
-			contentType = raw.ContentType
-		} else {
-			payload, err := json.Marshal(body)
-			if err != nil {
-				return fmt.Errorf("marshal request: %w", err)
-			}
-			bodyReader = bytes.NewReader(payload)
-			contentType = "application/json"
-		}
-	}
-
-	req, err := c.NewRequest(method, path, bodyReader)
+	bodyReader, contentType, err := streamBody(body)
 	if err != nil {
 		return err
 	}
+	_, err = c.consumeRawStream(context.Background(), method, path, contentType, bodyReader, onEvent)
+	return err
+}
+
+// streamBody turns ConsumeStream's body argument into a reader and its
+// content type: a raw body keeps its own, anything else is JSON.
+func streamBody(body any) (io.Reader, string, error) {
+	if body == nil {
+		return nil, "", nil
+	}
+	if raw, ok := body.(StreamRawBody); ok {
+		return raw.Reader, raw.ContentType, nil
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, "", fmt.Errorf("marshal request: %w", err)
+	}
+	return bytes.NewReader(payload), "application/json", nil
+}
+
+// ConsumeRawStream is ConsumeStream for a body that is already bytes with its
+// own content type (a gitp2p multipart bundle) and for a caller with a context.
+func (c *Client) ConsumeRawStream(ctx context.Context, method, path, contentType string, body io.Reader, onEvent func(StreamEvent, map[string]any) error) (map[string]any, error) {
+	return c.consumeRawStream(ctx, method, path, contentType, body, onEvent)
+}
+
+func (c *Client) consumeRawStream(ctx context.Context, method, path, contentType string, body io.Reader, onEvent func(StreamEvent, map[string]any) error) (map[string]any, error) {
+	req, err := c.NewRequest(method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
 	req.Header.Set("Accept", "text/event-stream")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -101,18 +118,28 @@ func (c *Client) consumeStream(method, path string, body any, onEvent func(Strea
 
 	resp, err := c.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return readAPIError(resp)
+		return nil, readAPIError(resp)
 	}
 
-	scanner := bufio.NewScanner(resp.Body)
-	// Large homes can produce multi-MB SSE data: lines; cap at 32 MiB per frame.
+	return ConsumeEventStream(resp.Body, onEvent)
+}
+
+// ConsumeEventStream decodes an SSE body: onEvent sees every frame in order,
+// keepalives are dropped, and the "done" frame's fields are returned. A body
+// that ends without a done frame is an error, so a cut connection is never
+// mistaken for a completed run. Callers that got the body over another
+// transport (gitp2p's tunnel peer) use this instead of a Client.
+func ConsumeEventStream(r io.Reader, onEvent func(StreamEvent, map[string]any) error) (map[string]any, error) {
+	scanner := bufio.NewScanner(r)
+	// Large homes can produce multi-MB SSE data: lines: cap at 32 MiB per frame.
 	scanner.Buffer(make([]byte, 256*1024), 32*1024*1024)
 
+	var done map[string]any
 	var sawDone bool
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -122,7 +149,7 @@ func (c *Client) consumeStream(method, path string, body any, onEvent func(Strea
 		payload := strings.TrimPrefix(line, "data: ")
 		ev, raw, err := decodeStreamEvent(payload)
 		if err != nil {
-			return fmt.Errorf("decode stream event: %w", err)
+			return nil, fmt.Errorf("decode stream event: %w", err)
 		}
 		if IsKeepaliveEvent(ev) {
 			// A keepalive only keeps the connection alive between real frames; it is
@@ -131,20 +158,30 @@ func (c *Client) consumeStream(method, path string, body any, onEvent func(Strea
 		}
 		if onEvent != nil {
 			if err := onEvent(ev, raw); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if ev.Type == "done" {
 			sawDone = true
+			done = raw
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("read stream: %w", err)
+		return nil, fmt.Errorf("read stream: %w", err)
 	}
 	if !sawDone {
-		return fmt.Errorf("stream ended without completion event")
+		return nil, fmt.Errorf("stream ended without completion event")
 	}
-	return nil
+	return done, nil
+}
+
+// ConsumeStream invokes onEvent for each frame as it arrives, enabling incremental handlers.
+func (c *Client) ConsumeStream(method, path string, body any, onEvent func(StreamEvent, map[string]any) error) (map[string]any, error) {
+	bodyReader, contentType, err := streamBody(body)
+	if err != nil {
+		return nil, err
+	}
+	return c.consumeRawStream(context.Background(), method, path, contentType, bodyReader, onEvent)
 }
 
 func decodeStreamEvent(payload string) (StreamEvent, map[string]any, error) {
@@ -206,19 +243,4 @@ func boolField(m map[string]any, key string) bool {
 	}
 	b, _ := v.(bool)
 	return b
-}
-
-// ConsumeStream invokes onEvent for each frame as it arrives, enabling incremental handlers.
-func (c *Client) ConsumeStream(method, path string, body any, onEvent func(StreamEvent, map[string]any) error) (map[string]any, error) {
-	var done map[string]any
-	err := c.consumeStream(method, path, body, func(ev StreamEvent, raw map[string]any) error {
-		if ev.Type == "done" {
-			done = raw
-		}
-		if onEvent == nil {
-			return nil
-		}
-		return onEvent(ev, raw)
-	})
-	return done, err
 }

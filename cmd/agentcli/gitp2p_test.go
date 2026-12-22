@@ -354,7 +354,7 @@ func TestResolveRemotePathDefaultsToTheMirroredPath(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("DEVNET_HOME", t.TempDir())
 			parsed := gitP2PArgs{Action: "sync", Local: tc.local, Remote: tc.remote}
-			if err := resolveRemotePath(nil, &parsed); err != nil {
+			if err := resolveRemotePath(&parsed); err != nil {
 				t.Fatal(err)
 			}
 			if parsed.Remote != tc.want {
@@ -375,7 +375,7 @@ func TestResolveRemotePathIgnoresPreviousExplicitTarget(t *testing.T) {
 	local := filepath.Join(t.TempDir(), "repo")
 
 	first := gitP2PArgs{Action: "sync", Local: local, Remote: "~/ws/custom", User: "modern-go"}
-	if err := resolveRemotePath(nil, &first); err != nil {
+	if err := resolveRemotePath(&first); err != nil {
 		t.Fatal(err)
 	}
 	if first.Remote != "~/ws/custom" || first.RemoteDerived {
@@ -383,7 +383,7 @@ func TestResolveRemotePathIgnoresPreviousExplicitTarget(t *testing.T) {
 	}
 
 	second := gitP2PArgs{Action: "sync", Local: local}
-	if err := resolveRemotePath(nil, &second); err != nil {
+	if err := resolveRemotePath(&second); err != nil {
 		t.Fatal(err)
 	}
 	if second.Remote != pathfmt.TildeHome(local) {

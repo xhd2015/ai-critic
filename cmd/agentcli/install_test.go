@@ -121,12 +121,12 @@ func TestInstallHelpDocumentsUser(t *testing.T) {
 	}
 }
 
-// TestUserFlagIsAllowedForInstallOnly: --user before the command is now for
-// exec and install; another command still refuses it.
+// TestUserFlagIsAllowedForInstallOnly: --user before the command is for exec,
+// install and gitp2p; another command still refuses it.
 func TestUserFlagIsAllowedForInstallOnly(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	err := RunWithWriters(RemoteProfile(), []string{"--user", "modern-go", "ping"}, &stdout, &stderr)
-	if err == nil || !strings.Contains(err.Error(), "only supported for the exec and install") {
+	if err == nil || !strings.Contains(err.Error(), "only supported for the exec, install and gitp2p") {
 		t.Fatalf("err = %v", err)
 	}
 }

@@ -14,7 +14,7 @@ Global options:
   --port PORT     Shorthand for --server http://localhost:PORT (mutually exclusive with --server)
 %d           Built-in default port when no --server, --port, or saved config
   --token TOKEN   Bearer token (default: saved token for --server)
-  --tunnel NAME   Route 'exec' through a peer registered on the server's Tunnel Service
+  --tunnel NAME   Route 'exec' and 'gitp2p' through a peer registered on the server's Tunnel Service
   -h, --help      Show this help
 
 Getting started:
@@ -92,7 +92,7 @@ Global options:
   --alias NAME    Target a saved alias's server (see 'remote-agent alias'); also
                   a 'config set' target, so 'xdev-agent config set --token-stdin' works
   --token TOKEN   Bearer token (default: saved token for --server)
-  --tunnel NAME   Route 'exec' through a peer registered on the server's Tunnel Service
+  --tunnel NAME   Route 'exec' and 'gitp2p' through a peer registered on the server's Tunnel Service
   -h, --help      Show this help
 
 Getting started:

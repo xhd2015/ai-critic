@@ -186,18 +186,27 @@ func (c *Client) GetHome() (*HomeInfo, error) {
 // readAPIError extracts a readable error from a non-2xx response.
 func readAPIError(resp *http.Response) error {
 	data, _ := io.ReadAll(resp.Body)
+	return ErrorFromResponse(resp.StatusCode, resp.Status, data)
+}
+
+// ErrorFromResponse is the error a non-2xx response produces, for callers that
+// got the status and body over another wire (the tunnel peer helper).
+func ErrorFromResponse(statusCode int, status string, data []byte) error {
+	if status == "" {
+		status = fmt.Sprintf("%d", statusCode)
+	}
 	var errResp struct {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(data, &errResp) == nil && errResp.Error != "" {
-		return fmt.Errorf("%s: %s", resp.Status, errResp.Error)
+		return fmt.Errorf("%s: %s", status, errResp.Error)
 	}
 	snippet := strings.TrimSpace(string(data))
 	if len(snippet) > 200 {
 		snippet = snippet[:200] + "..."
 	}
 	if snippet == "" {
-		return fmt.Errorf("%s", resp.Status)
+		return fmt.Errorf("%s", status)
 	}
-	return fmt.Errorf("%s: %s", resp.Status, snippet)
+	return fmt.Errorf("%s: %s", status, snippet)
 }

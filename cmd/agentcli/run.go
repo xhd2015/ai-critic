@@ -114,14 +114,14 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	cmd := args[0]
 	rest := args[1:]
 
-	if execUser != "" && cmd != "exec" && cmd != "install" {
-		return fmt.Errorf("--user is only supported for the exec and install commands (got %q)", cmd)
+	if execUser != "" && cmd != "exec" && cmd != "install" && cmd != "gitp2p" {
+		return fmt.Errorf("--user is only supported for the exec, install and gitp2p commands (got %q)", cmd)
 	}
 	if cmd != "exec" && (len(execCreds) > 0 || execDir != "") {
 		return fmt.Errorf("--dir and --with-tmp-credential are only supported for exec (got %q)", cmd)
 	}
-	if tunnelName != "" && cmd != "exec" {
-		return fmt.Errorf("--tunnel is only supported for the exec command (got %q)", cmd)
+	if tunnelName != "" && cmd != "exec" && cmd != "gitp2p" {
+		return fmt.Errorf("--tunnel is only supported for the exec and gitp2p commands (got %q)", cmd)
 	}
 
 	resolve := func() (*client.Client, error) {
@@ -190,7 +190,12 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 		}
 		return runTerminals(rest)
 	case "gitp2p":
-		return runGitP2P(resolve, rest)
+		return runGitP2P(resolve, tunnelName, execUser, rest)
+	case gitp2pPeerCommand:
+		// Hidden: the peer side of `gitp2p --tunnel`, run on the tunnel peer
+		// through the Tunnel Service. It speaks the helper protocol on
+		// stdin/stdout (see gitp2p_peer.go) and is not a user command.
+		return runGitP2PPeer(rest, os.Stdin, os.Stdout, os.Stderr)
 	case "git":
 		return runGit(resolve, rest)
 	case "proxy":

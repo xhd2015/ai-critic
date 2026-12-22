@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/xhd2015/ai-critic/client"
+	"github.com/xhd2015/ai-critic/server/tunnelauth"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/git/gitp2p"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/pathfmt"
 	lessflags "github.com/xhd2015/less-flags"
@@ -49,6 +50,11 @@ Options:
                 checkouts never share a remote directory, and nested checkouts
                 mirror nested (a parent worktree holds its children)
   --user NAME   pod user to run as (default: root, which has no toolchain)
+  --tunnel NAME run the remote side through this Tunnel Service peer instead of
+                the server: the peer serves the same API as its own account, so
+                "~" is the peer's home and --user must be left out or name that
+                account. The peer needs no inbound connection: it is already
+                registered on the server this command targets
   --no-children (sync/status) do not touch the nested checkouts this one contains
   --exclude PAT skip this path prefix (repeatable); defaults: .build/ artifacts/
                 node_modules/ dist/
@@ -68,8 +74,8 @@ Options:
   --json        machine-readable output (no ANSI)
   -h, --help
 
-Every run prints where it goes and as whom: "target <path> (derived|explicit)"
-and "as <user>".
+Every run prints where it goes and as whom: "target <path> (derived|explicit)",
+"tunnel <name>" when the run goes through a peer, and "as <user>".
 
 How it works: the local side is read with plain git; the server reports its
 state as JSON over its own endpoint (/api/gitp2p), and the commits a comparison
@@ -92,6 +98,7 @@ Exit codes: status 0 identical, 2 different, 1 error.
 
 Examples:
   remote-agent gitp2p mirror --user modern-go     # this checkout's pod copy = local
+  remote-agent gitp2p mirror --tunnel work.dev    # the same, through a peer
   remote-agent gitp2p --local ~/src/ai --remote /work/repos/ai status
   remote-agent gitp2p --local ~/src/ai --remote /work/repos/ai sync
   remote-agent gitp2p --local ~/src/ai --remote /work/repos/ai sync --dry-run
@@ -125,6 +132,9 @@ type gitP2PArgs struct {
 	Verbose bool
 	// Timings prints how long each stage of the run took.
 	Timings bool
+	// Tunnel names the Tunnel Service peer that serves the remote side; empty
+	// means the server itself.
+	Tunnel string
 }
 
 // parseGitP2PArgs parses the flags and the single positional action. The action
@@ -144,6 +154,7 @@ func parseGitP2PArgs(args []string) (gitP2PArgs, error) {
 		Bool("--verbose", &out.Verbose).
 		Bool("--timings", &out.Timings).
 		Int("--max-mb", &out.MaxMB).
+		String("--tunnel", &out.Tunnel).
 		HelpFunc("-h,--help", func() { fmt.Print(gitp2pHelp) }).
 		HelpNoExit().
 		Parse(args)
@@ -163,7 +174,30 @@ func parseGitP2PArgs(args []string) (gitP2PArgs, error) {
 		// The whole point of mirror: the destructive half is not a flag.
 		out.Force = true
 	}
+	if out.Tunnel != "" && !tunnelauth.ValidName(out.Tunnel) {
+		return out, fmt.Errorf("invalid tunnel name %q", out.Tunnel)
+	}
 	return out, nil
+}
+
+// combineGlobalGitP2PFlags merges the two spellings of --tunnel and --user:
+// the global flags before the command (remote-agent --tunnel work.dev gitp2p
+// mirror) and gitp2p's own flags after it (remote-agent gitp2p mirror --tunnel
+// work.dev). Naming two different values is an error rather than a silent pick.
+func combineGlobalGitP2PFlags(parsed *gitP2PArgs, tunnelName, user string) error {
+	if tunnelName != "" {
+		if parsed.Tunnel != "" && parsed.Tunnel != tunnelName {
+			return fmt.Errorf("--tunnel was given twice with different names (%q and %q)", tunnelName, parsed.Tunnel)
+		}
+		parsed.Tunnel = tunnelName
+	}
+	if user != "" {
+		if parsed.User != "" && parsed.User != user {
+			return fmt.Errorf("--user was given twice with different names (%q and %q)", user, parsed.User)
+		}
+		parsed.User = user
+	}
+	return nil
 }
 
 // exitCodeForState maps a comparison outcome onto the documented exit code.
@@ -180,14 +214,19 @@ func exitCodeForState(state gitp2p.State) (int, bool) {
 	}
 }
 
-// runGitP2P implements `remote-agent gitp2p`.
-func runGitP2P(resolve func() (*client.Client, error), args []string) error {
+// runGitP2P implements `remote-agent gitp2p`. tunnelName and user are the
+// global --tunnel and --user flags; the gitp2p parser accepts its own
+// spellings of both.
+func runGitP2P(resolve func() (*client.Client, error), tunnelName, user string, args []string) error {
 	if wantsHelp(args) {
 		fmt.Print(gitp2pHelp)
 		return nil
 	}
 	parsed, err := parseGitP2PArgs(args)
 	if err != nil {
+		return err
+	}
+	if err := combineGlobalGitP2PFlags(&parsed, tunnelName, user); err != nil {
 		return err
 	}
 	if err := resolveLocalPath(&parsed); err != nil {
@@ -197,16 +236,23 @@ func runGitP2P(resolve func() (*client.Client, error), args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := resolveRemotePath(cli, &parsed); err != nil {
+	if err := resolveRemotePath(&parsed); err != nil {
+		return err
+	}
+	// The transport comes before the first line of output: a tunnel peer that
+	// is unreachable, or a --user the peer cannot serve, fails before anything
+	// is printed as if the run were going ahead.
+	ep, err := newGitP2PEndpoint(cli, &parsed)
+	if err != nil {
 		return err
 	}
 	if !parsed.JSON {
 		printTargetLines(parsed)
 	}
 	if parsed.Action == "sync" || parsed.Action == "mirror" {
-		return runGitP2PSync(cli, parsed)
+		return runGitP2PSync(ep, parsed)
 	}
-	return runGitP2PStatus(cli, parsed)
+	return runGitP2PStatus(ep, parsed)
 }
 
 // printTargetLines says where this run goes and as whom: a derived path is not
@@ -218,14 +264,23 @@ func printTargetLines(parsed gitP2PArgs) {
 		source = "derived"
 	}
 	fmt.Printf("target   %s   (%s)\n", parsed.Remote, source)
+	if parsed.Tunnel != "" {
+		fmt.Printf("tunnel   %s\n", parsed.Tunnel)
+	}
 	if parsed.User != "" {
 		fmt.Printf("as       %s\n", parsed.User)
+		return
+	}
+	if parsed.Tunnel != "" {
+		// A peer serves its own account only; it is unnamed here because its
+		// passwd entry did not resolve, so requests carry no user.
+		fmt.Printf("as       the tunnel peer's own account\n")
 		return
 	}
 	fmt.Printf("as       root (pass --user <name> to use that toolchain)\n")
 }
 
-func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
+func runGitP2PStatus(ep gitp2pEndpoint, parsed gitP2PArgs) error {
 	// status needs the same comparison sync performs, so run it as a dry run:
 	// one implementation, so the two verbs can never drift apart.
 	res, err := gitp2p.Sync(context.Background(), gitp2p.SyncOptions{
@@ -237,10 +292,10 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		Host:        hostname(),
 		Excludes:    excludesWithDefaults(parsed.Excludes),
 		DryRun:      true,
-		Facts:       &httpFacts{cli: cli, user: parsed.User},
-		Fetcher:     &httpFetcher{cli: cli, quiet: parsed.JSON},
-		Uploader:    &httpUploader{cli: cli},
-		Initializer: &httpInitializer{cli: cli, user: parsed.User},
+		Facts:       &httpFacts{ep: ep, user: parsed.User},
+		Fetcher:     &endpointFetcher{ep: ep, quiet: parsed.JSON},
+		Uploader:    &httpUploader{ep: ep},
+		Initializer: &httpInitializer{ep: ep, user: parsed.User},
 	})
 	if me, isMapping := err.(*gitp2p.MappingError); isMapping {
 		printMappingError(me, verbFor(parsed.Action))
@@ -289,7 +344,7 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		}
 		fmt.Printf("mapped   %s\n", mappedLine(res))
 		printTimings(res, parsed)
-		if kids := statusChildren(cli, parsed); len(kids) > 0 {
+		if kids := statusChildren(ep, parsed); len(kids) > 0 {
 			fmt.Printf("children %s\n", childrenSummary(kids))
 			if parsed.Verbose {
 				for _, c := range kids {
@@ -419,7 +474,7 @@ type syncOnceOptions struct {
 
 // syncOnce runs one checkout's sync (or dry run), so the caller can decide how
 // to report it -- a child worth a summary line, the parent worth a full block.
-func syncOnce(cli *client.Client, parsed gitP2PArgs, o syncOnceOptions) (gitp2p.SyncResult, error) {
+func syncOnce(ep gitp2pEndpoint, parsed gitP2PArgs, o syncOnceOptions) (gitp2p.SyncResult, error) {
 	maxBytes := int64(parsed.MaxMB) << 20
 	if parsed.MaxMB <= 0 {
 		maxBytes = 64 << 20
@@ -437,11 +492,11 @@ func syncOnce(cli *client.Client, parsed gitP2PArgs, o syncOnceOptions) (gitp2p.
 		MaxBytes:    maxBytes,
 		ScratchDir:  scratchCacheDir(parsed.Local, parsed.Remote),
 		OnStage:     o.stage,
-		Facts:       &httpFacts{cli: cli, user: parsed.User},
-		Fetcher:     &httpFetcher{cli: cli, quiet: o.quiet},
-		Uploader:    &httpUploader{cli: cli, quiet: o.quiet},
-		Claimer:     &httpClaimer{cli: cli, user: parsed.User},
-		Initializer: &httpInitializer{cli: cli, user: parsed.User, quiet: o.quiet},
+		Facts:       &httpFacts{ep: ep, user: parsed.User},
+		Fetcher:     &endpointFetcher{ep: ep, quiet: o.quiet},
+		Uploader:    &httpUploader{ep: ep, quiet: o.quiet},
+		Claimer:     &httpClaimer{ep: ep, user: parsed.User},
+		Initializer: &httpInitializer{ep: ep, user: parsed.User, quiet: o.quiet},
 	})
 }
 
@@ -487,9 +542,9 @@ func (p *syncStagePrinter) onStage(stage string, res gitp2p.SyncResult) {
 	}
 }
 
-func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
+func runGitP2PSync(ep gitp2pEndpoint, parsed gitP2PArgs) error {
 	pr := &syncStagePrinter{parsed: parsed, quiet: parsed.JSON}
-	res, err := syncOnce(cli, parsed, syncOnceOptions{quiet: parsed.JSON, stage: pr.onStage})
+	res, err := syncOnce(ep, parsed, syncOnceOptions{quiet: parsed.JSON, stage: pr.onStage})
 	if err != nil {
 		if me, ok := err.(*gitp2p.MappingError); ok {
 			printMappingError(me, verbFor(parsed.Action))
@@ -513,7 +568,7 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 		return err
 	}
 
-	children := syncChildren(cli, parsed)
+	children := syncChildren(ep, parsed)
 
 	if parsed.JSON {
 		out, mErr := json.MarshalIndent(syncJSON{
@@ -580,8 +635,8 @@ func runGitP2PSync(cli *client.Client, parsed gitP2PArgs) error {
 // statusChildren reports the state of each nested checkout (read-only: the same
 // dry run status itself uses), so a parent that is in sync does not hide a child
 // that is behind.
-func statusChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
-	kids := syncChildren(cli, parsed)
+func statusChildren(ep gitp2pEndpoint, parsed gitP2PArgs) []childSync {
+	kids := syncChildren(ep, parsed)
 	for i := range kids {
 		// A dry run has no verdict word: say what it would do instead.
 		if childChanged(kids[i].State) {
@@ -719,7 +774,7 @@ type childSync struct {
 // syncChildren syncs every nested checkout this one contains (up to the scan
 // depth), in parallel. A failure stays with its own checkout: the parent and the
 // other children are unaffected, and the caller sees which one failed.
-func syncChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
+func syncChildren(ep gitp2pEndpoint, parsed gitP2PArgs) []childSync {
 	if parsed.NoChildren {
 		return nil
 	}
@@ -736,7 +791,7 @@ func syncChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
 	}
 
 	out := make([]childSync, len(rels))
-	probe := &httpFacts{cli: cli, user: parsed.User}
+	probe := &httpFacts{ep: ep, user: parsed.User}
 	sem := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	for i, rel := range rels {
@@ -765,7 +820,7 @@ func syncChildren(cli *client.Client, parsed gitP2PArgs) []childSync {
 			defer func() { <-sem }()
 
 			var outBuf, errBuf bytes.Buffer
-			res, err := syncOnce(cli, child, syncOnceOptions{quiet: true})
+			res, err := syncOnce(ep, child, syncOnceOptions{quiet: true})
 			item := childSync{Rel: rel, Local: child.Local, Remote: child.Remote}
 			verb := verbFor(child.Action)
 			switch {
@@ -1081,14 +1136,17 @@ func backupRecoveryLines(b *gitp2p.Backup) []string {
 type infoTarget struct {
 	Path   string `json:"path"`
 	Source string `json:"source"`
+	// Tunnel names the peer that serves the remote side; absent for a direct
+	// server run.
+	Tunnel string `json:"tunnel,omitempty"`
 }
 
 // targetOf reports the target and its source.
 func targetOf(parsed gitP2PArgs) infoTarget {
 	if parsed.RemoteDerived {
-		return infoTarget{Path: parsed.Remote, Source: "derived"}
+		return infoTarget{Path: parsed.Remote, Source: "derived", Tunnel: parsed.Tunnel}
 	}
-	return infoTarget{Path: parsed.Remote, Source: "explicit"}
+	return infoTarget{Path: parsed.Remote, Source: "explicit", Tunnel: parsed.Tunnel}
 }
 
 // conflictJSON is one blocked path, named with the checkout it lives in.
@@ -1142,7 +1200,7 @@ type syncJSON struct {
 // The request carries this machine's ignore set so the server can merge both
 // sides' rules and answer the effective set both of them must use.
 type httpFacts struct {
-	cli  *client.Client
+	ep   gitp2pEndpoint
 	user string
 }
 
@@ -1156,27 +1214,18 @@ func (p *httpFacts) Facts(ctx context.Context, remotePath string, req gitp2p.Fac
 		return out, err
 	}
 	path := "/api/gitp2p/" + gitp2p.EncodeRepo(remotePath) + "/facts"
-	httpReq, err := p.cli.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	resp, err := p.ep.Do(ctx, http.MethodPost, path, "application/json", bytes.NewReader(body), int64(len(body)))
 	if err != nil {
 		return out, err
 	}
-	httpReq = httpReq.WithContext(ctx)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := p.cli.Do(httpReq)
-	if err != nil {
-		return out, err
-	}
-	defer resp.Body.Close()
-	payload, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		msg := strings.TrimSpace(string(payload))
-		if resp.StatusCode == http.StatusNotFound {
+	if resp.Status != http.StatusOK {
+		msg := strings.TrimSpace(string(resp.Body))
+		if resp.Status == http.StatusNotFound {
 			msg = "server is older than this client (missing /api/gitp2p/{repo}/facts); upgrade ai-critic on the remote"
 		}
-		return out, fmt.Errorf("facts failed (%d): %s", resp.StatusCode, msg)
+		return out, fmt.Errorf("facts failed (%d): %s", resp.Status, msg)
 	}
-	if err := json.Unmarshal(payload, &out); err != nil {
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
 		return out, fmt.Errorf("facts response: %w", err)
 	}
 	return out, nil
@@ -1212,8 +1261,15 @@ func (f *httpFetcher) fetchArgs(remote, sha, dstDir string) []string {
 func (f *httpFetcher) Fetch(ctx context.Context, remotePath, sha, dstDir string) error {
 	remote := fmt.Sprintf("%s/api/gitp2p/%s",
 		strings.TrimRight(f.cli.Server, "/"), gitp2p.EncodeRepo(remotePath))
-	cmd := exec.CommandContext(ctx, "git", f.fetchArgs(remote, sha, dstDir)...)
-	if f.quiet {
+	return runGitFetch(ctx, f.fetchArgs(remote, sha, dstDir), f.quiet)
+}
+
+// runGitFetch runs one git fetch and, unless quiet, prints git's progress lines
+// as they arrive. The fetch runs against a URL (the server's git endpoint) or a
+// bundle file (a tunnel peer's bundle), so the args carry which.
+func runGitFetch(ctx context.Context, args []string, quiet bool) error {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	if quiet {
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("git fetch: %v\n%s", err, strings.TrimSpace(string(out)))
@@ -1408,12 +1464,8 @@ func samePath(a, b string) bool {
 // the same checkout always lands on the same path. What keeps two checkouts off
 // one path is the ownership record on the server (see MappingError), not a local
 // note.
-func resolveRemotePath(cli *client.Client, parsed *gitP2PArgs) error {
-	var probe gitp2p.FactsProvider
-	if cli != nil {
-		probe = &httpFacts{cli: cli, user: parsed.User}
-	}
-	return resolveRemotePathWith(context.Background(), probe, parsed)
+func resolveRemotePath(parsed *gitP2PArgs) error {
+	return resolveRemotePathWith(context.Background(), nil, parsed)
 }
 
 // resolveRemotePathWith derives the target without a client, so the rules stay
@@ -1497,7 +1549,7 @@ func mappingOf(res gitp2p.SyncResult) *gitp2p.Owner {
 // changes nothing still claims the target, which is how the next agent learns it
 // is taken.
 type httpClaimer struct {
-	cli  *client.Client
+	ep   gitp2pEndpoint
 	user string
 }
 
@@ -1509,19 +1561,12 @@ func (c *httpClaimer) Claim(ctx context.Context, repo string, owner gitp2p.Owner
 	if err != nil {
 		return err
 	}
-	req, err := c.cli.NewRequest(http.MethodPost, "/api/gitp2p/"+gitp2p.EncodeRepo(repo)+"/claim", bytes.NewReader(body))
+	resp, err := c.ep.Do(ctx, http.MethodPost, "/api/gitp2p/"+gitp2p.EncodeRepo(repo)+"/claim", "application/json", bytes.NewReader(body), int64(len(body)))
 	if err != nil {
 		return err
 	}
-	req = req.WithContext(ctx)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.cli.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode == http.StatusConflict {
+	raw := resp.Body
+	if resp.Status == http.StatusConflict {
 		// The server answers with the owner details; surface them as a claim
 		// conflict so the verb prints the same hint as the local check.
 		var out struct {
@@ -1535,8 +1580,8 @@ func (c *httpClaimer) Claim(ctx context.Context, repo string, owner gitp2p.Owner
 		}
 		return fmt.Errorf("claim failed (409): %s", strings.TrimSpace(string(raw)))
 	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("claim failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	if resp.Status != http.StatusOK {
+		return fmt.Errorf("claim failed (%d): %s", resp.Status, strings.TrimSpace(string(raw)))
 	}
 	return nil
 }
@@ -1544,7 +1589,7 @@ func (c *httpClaimer) Claim(ctx context.Context, repo string, owner gitp2p.Owner
 // httpInitializer talks to the cache and init endpoints. It is only used when a
 // forced sync targets a path that does not exist yet.
 type httpInitializer struct {
-	cli   *client.Client
+	ep    gitp2pEndpoint
 	user  string
 	quiet bool
 }
@@ -1554,22 +1599,14 @@ func (i *httpInitializer) postJSON(ctx context.Context, path string, body any, o
 	if err != nil {
 		return err
 	}
-	httpReq, err := i.cli.NewRequest(http.MethodPost, path, bytes.NewReader(payload))
+	resp, err := i.ep.Do(ctx, http.MethodPost, path, "application/json", bytes.NewReader(payload), int64(len(payload)))
 	if err != nil {
 		return err
 	}
-	httpReq = httpReq.WithContext(ctx)
-	httpReq.Header.Set("Content-Type", "application/json")
-	resp, err := i.cli.Do(httpReq)
-	if err != nil {
-		return err
+	if resp.Status != http.StatusOK {
+		return fmt.Errorf("%s failed (%d): %s", path, resp.Status, strings.TrimSpace(string(resp.Body)))
 	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s failed (%d): %s", path, resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	return json.Unmarshal(raw, out)
+	return json.Unmarshal(resp.Body, out)
 }
 
 func (i *httpInitializer) LookupCache(ctx context.Context, req gitp2p.CacheRequest) (gitp2p.CacheInfo, error) {
@@ -1657,21 +1694,13 @@ func (i *httpInitializer) PushCache(ctx context.Context, cache string, bundle []
 	if !i.quiet {
 		reader = &uploadProgressReader{r: &body, total: int64(body.Len()), prefix: "upload   "}
 	}
-	httpReq, err := i.cli.NewRequest(http.MethodPost, "/api/gitp2p/_cache/fetch", reader)
+	resp, err := i.ep.Do(ctx, http.MethodPost, "/api/gitp2p/_cache/fetch", mw.FormDataContentType(), reader, int64(body.Len()))
 	if err != nil {
 		return err
 	}
-	httpReq = httpReq.WithContext(ctx)
-	httpReq.Header.Set("Content-Type", mw.FormDataContentType())
-	httpReq.ContentLength = int64(body.Len())
-	resp, err := i.cli.Do(httpReq)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("cache fetch failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	raw := resp.Body
+	if resp.Status != http.StatusOK {
+		return fmt.Errorf("cache fetch failed (%d): %s", resp.Status, strings.TrimSpace(string(raw)))
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return err
@@ -1689,7 +1718,11 @@ func (i *httpInitializer) InitWorktree(ctx context.Context, req gitp2p.InitReque
 	var out gitp2p.InitResult
 	// The target path travels in the URL, like every other per-checkout call.
 	path := "/api/gitp2p/" + gitp2p.EncodeRepo(req.Target) + "/init/stream"
-	done, err := i.cli.ConsumeStream(http.MethodPost, path, req, func(ev client.StreamEvent, raw map[string]any) error {
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return out, err
+	}
+	done, err := i.ep.ConsumeStream(ctx, http.MethodPost, path, "application/json", bytes.NewReader(payload), int64(len(payload)), func(ev client.StreamEvent, raw map[string]any) error {
 		switch ev.Type {
 		case "step":
 			if !i.quiet && mapString(raw, "step") == "worktree" {
@@ -1767,7 +1800,7 @@ func initResultFromFields(raw map[string]any) gitp2p.InitResult {
 // part carries the landing instructions and the effective exclusion set, the
 // bundle part carries the objects.
 type httpUploader struct {
-	cli   *client.Client
+	ep    gitp2pEndpoint
 	quiet bool
 }
 
@@ -1799,10 +1832,7 @@ func (u *httpUploader) UploadSync(ctx context.Context, req gitp2p.SyncRequest, b
 	}
 
 	path := "/api/gitp2p/" + gitp2p.EncodeRepo(req.Repo) + "/sync/stream"
-	done, err := u.cli.ConsumeStream(http.MethodPost, path, client.StreamRawBody{
-		Reader:      &body,
-		ContentType: mw.FormDataContentType(),
-	}, func(ev client.StreamEvent, raw map[string]any) error {
+	done, err := u.ep.ConsumeStream(ctx, http.MethodPost, path, mw.FormDataContentType(), &body, int64(body.Len()), func(ev client.StreamEvent, raw map[string]any) error {
 		switch ev.Type {
 		case "step":
 			if !u.quiet {
