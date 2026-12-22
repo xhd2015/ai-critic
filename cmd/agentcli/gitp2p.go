@@ -233,6 +233,7 @@ func runGitP2PStatus(cli *client.Client, parsed gitP2PArgs) error {
 		Remote:      parsed.Remote,
 		User:        parsed.User,
 		Source:      parsed.Local,
+		OwnerID:     ownerID(),
 		Host:        hostname(),
 		Excludes:    excludesWithDefaults(parsed.Excludes),
 		DryRun:      true,
@@ -428,6 +429,7 @@ func syncOnce(cli *client.Client, parsed gitP2PArgs, o syncOnceOptions) (gitp2p.
 		Remote:      parsed.Remote,
 		User:        parsed.User,
 		Source:      parsed.Local,
+		OwnerID:     ownerID(),
 		Host:        hostname(),
 		Excludes:    excludesWithDefaults(parsed.Excludes),
 		DryRun:      parsed.DryRun,
@@ -916,7 +918,7 @@ func mappedLine(res gitp2p.SyncResult) string {
 		}
 		return "unclaimed"
 	}
-	if owner.Matches(res.Owner.Source, res.Owner.Host) {
+	if owner.Matches(res.Owner.Source, res.Owner.OwnerID, res.Owner.Host) {
 		return "this checkout"
 	}
 	return "other checkout: " + owner.String()
@@ -1336,17 +1338,26 @@ func excludesWithDefaults(user []string) []string {
 	return out
 }
 
+// devnetHomeDir is where devnet keeps its per-machine config and scratch
+// cache: $DEVNET_HOME, else ~/.devnet.
+func devnetHomeDir() string {
+	if home := strings.TrimSpace(os.Getenv("DEVNET_HOME")); home != "" {
+		return home
+	}
+	userHome, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(userHome) == "" {
+		return ""
+	}
+	return filepath.Join(userHome, ".devnet")
+}
+
 // scratchCacheDir is where the local/remote pair keeps the repository that
 // receives objects this machine does not have. Keeping it between runs means a
 // repeated sync only transfers what is new instead of the whole history.
 func scratchCacheDir(local, remote string) string {
-	home := os.Getenv("DEVNET_HOME")
+	home := devnetHomeDir()
 	if home == "" {
-		userHome, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		home = filepath.Join(userHome, ".devnet")
+		return ""
 	}
 	sum := sha1.Sum([]byte(local + "\x00" + remote))
 	return filepath.Join(home, "gitp2p-scratch", fmt.Sprintf("%x", sum[:8]))
@@ -1424,6 +1435,44 @@ func hostname() string {
 		return ""
 	}
 	return h
+}
+
+// readOwnerIDConfig reads the owner_id from devnet's per-machine config.
+// A missing file is not an error: the caller falls back to the hostname.
+func readOwnerIDConfig(home string) (string, error) {
+	if home == "" {
+		return "", nil
+	}
+	path := filepath.Join(home, "config.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	var cfg struct {
+		OwnerID string `json:"owner_id"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	return strings.TrimSpace(cfg.OwnerID), nil
+}
+
+// ownerID is the identity recorded as the owner of a remote worktree.
+// Resolution order: DEVNET_OWNER_ID, ~/.devnet/config.json owner_id, hostname.
+func ownerID() string {
+	if id := strings.TrimSpace(os.Getenv("DEVNET_OWNER_ID")); id != "" {
+		return id
+	}
+	id, err := readOwnerIDConfig(devnetHomeDir())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+	} else if id != "" {
+		return id
+	}
+	return hostname()
 }
 
 // mappingOf is the owner to report: what the remote had, or what this sync

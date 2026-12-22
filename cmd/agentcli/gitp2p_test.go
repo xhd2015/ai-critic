@@ -408,8 +408,8 @@ func TestMappingErrorNamesBothSides(t *testing.T) {
 	os.Stderr = w
 	printMappingError(&gitp2p.MappingError{
 		Remote: "/work/users/u/Projects/ai-critic",
-		Owner:  &gitp2p.Owner{Source: "/Users/other/ai-critic", Host: "other.local", RecordedAt: "2026-12-15T19:02:11+08:00"},
-		This:   gitp2p.Owner{Source: "/Users/me/ai-critic", Host: "mac.local"},
+		Owner:  &gitp2p.Owner{Source: "/Users/other/ai-critic", OwnerID: "other-agent", Host: "other.local", RecordedAt: "2026-12-15T19:02:11+08:00"},
+		This:   gitp2p.Owner{Source: "/Users/me/ai-critic", OwnerID: "mac-agent", Host: "mac.local"},
 	}, syncVerb)
 	_ = w.Close()
 	os.Stderr = orig
@@ -418,7 +418,7 @@ func TestMappingErrorNamesBothSides(t *testing.T) {
 	for _, want := range []string{
 		"mapped to another checkout",
 		"/Users/other/ai-critic",
-		"other.local",
+		"owner_id other-agent",
 		"/Users/me/ai-critic",
 		"--remote",
 		"gitp2p.json",
@@ -436,18 +436,18 @@ func TestMappedLine(t *testing.T) {
 		t.Fatalf("unclaimed = %q", got)
 	}
 	mine := gitp2p.SyncResult{
-		Remote: gitp2p.Facts{Mapping: &gitp2p.Owner{Source: "/me/repo", Host: "mac"}},
-		Owner:  gitp2p.Owner{Source: "/me/repo", Host: "mac"},
+		Remote: gitp2p.Facts{Mapping: &gitp2p.Owner{Source: "/me/repo", OwnerID: "mac-agent", Host: "other-host"}},
+		Owner:  gitp2p.Owner{Source: "/me/repo", OwnerID: "mac-agent", Host: "mac"},
 	}
 	if got := mappedLine(mine); got != "this checkout" {
-		t.Fatalf("mine = %q", got)
+		t.Fatalf("mine with matching owner_id and different host = %q", got)
 	}
 	theirs := gitp2p.SyncResult{
-		Remote: gitp2p.Facts{Mapping: &gitp2p.Owner{Source: "/them/repo", Host: "other"}},
-		Owner:  gitp2p.Owner{Source: "/me/repo", Host: "mac"},
+		Remote: gitp2p.Facts{Mapping: &gitp2p.Owner{Source: "/them/repo", OwnerID: "other-agent", Host: "mac"}},
+		Owner:  gitp2p.Owner{Source: "/me/repo", OwnerID: "mac-agent", Host: "mac"},
 	}
-	if got := mappedLine(theirs); !strings.Contains(got, "/them/repo") {
-		t.Fatalf("theirs = %q", got)
+	if got := mappedLine(theirs); !strings.Contains(got, "/them/repo") || !strings.Contains(got, "other-agent") {
+		t.Fatalf("theirs with same host and different owner_id = %q", got)
 	}
 }
 
