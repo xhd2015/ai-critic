@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/xhd2015/ai-critic/server/config"
+	"github.com/xhd2015/ai-critic/server/projects"
 	"github.com/xhd2015/ai-critic/server/terminal"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/terminal/cmd/models"
 )
@@ -54,13 +55,7 @@ func TestResolveScopeForDir(t *testing.T) {
 func TestResolveDirScopeUsesRoots(t *testing.T) {
 	workspace := t.TempDir()
 	other := t.TempDir()
-	oldLoad := loadRoots
-	loadRoots = func() ([]string, error) { return []string{workspace}, nil }
-	resetRootsCache()
-	t.Cleanup(func() {
-		loadRoots = oldLoad
-		resetRootsCache()
-	})
+	setTestRoots(t, []string{workspace}, "test-roots")
 
 	scope, err := resolveDirScope(context.Background(), models.Target{Dir: workspace})
 	if err != nil || scope.FixedDir != canonicalPath(workspace) {
@@ -68,6 +63,78 @@ func TestResolveDirScopeUsesRoots(t *testing.T) {
 	}
 	if _, err := resolveDirScope(context.Background(), models.Target{Dir: other}); err == nil {
 		t.Fatal("unregistered directory accepted")
+	}
+}
+
+func TestWorktreeRootsCached(t *testing.T) {
+	projectRoot := t.TempDir()
+	worktree := t.TempDir()
+	calls := 0
+
+	oldLoad := loadProjectRoots
+	oldVersion := projectRootsVersion
+	oldWorktrees := loadWorktrees
+	loadProjectRoots = func() ([]string, error) { return []string{projectRoot}, nil }
+	projectRootsVersion = func() string { return "test-worktree-cache" }
+	loadWorktrees = func(string) ([]projects.WorktreeInfo, error) {
+		calls++
+		return []projects.WorktreeInfo{{Path: worktree}}, nil
+	}
+	resetRootsCache()
+	t.Cleanup(func() {
+		loadProjectRoots = oldLoad
+		projectRootsVersion = oldVersion
+		loadWorktrees = oldWorktrees
+		resetRootsCache()
+	})
+
+	for i := 0; i < 2; i++ {
+		if _, err := resolveDirScope(context.Background(), models.Target{Dir: worktree}); err != nil {
+			t.Fatalf("worktree resolve %d: %v", i, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("worktree loader calls = %d, want 1", calls)
+	}
+
+	if _, err := resolveDirScope(context.Background(), models.Target{Dir: projectRoot}); err != nil {
+		t.Fatalf("project root resolve: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("project root resolve called worktree loader: calls=%d", calls)
+	}
+}
+
+func TestProjectRootsRefreshOnVersionChange(t *testing.T) {
+	rootOne := t.TempDir()
+	rootTwo := t.TempDir()
+	version := "v1"
+
+	oldLoad := loadProjectRoots
+	oldVersion := projectRootsVersion
+	oldWorktrees := loadWorktrees
+	loadProjectRoots = func() ([]string, error) {
+		if version == "v1" {
+			return []string{rootOne}, nil
+		}
+		return []string{rootOne, rootTwo}, nil
+	}
+	projectRootsVersion = func() string { return version }
+	loadWorktrees = func(string) ([]projects.WorktreeInfo, error) { return nil, nil }
+	resetRootsCache()
+	t.Cleanup(func() {
+		loadProjectRoots = oldLoad
+		projectRootsVersion = oldVersion
+		loadWorktrees = oldWorktrees
+		resetRootsCache()
+	})
+
+	if _, err := resolveDirScope(context.Background(), models.Target{Dir: rootTwo}); err == nil {
+		t.Fatal("rootTwo accepted before it was registered")
+	}
+	version = "v2"
+	if _, err := resolveDirScope(context.Background(), models.Target{Dir: rootTwo}); err != nil {
+		t.Fatalf("rootTwo after version change: %v", err)
 	}
 }
 
@@ -103,13 +170,9 @@ func TestCmdAPIRoutes(t *testing.T) {
 	other := t.TempDir()
 	oldData := config.DataDir
 	config.DataDir = t.TempDir()
-	oldLoad := loadRoots
-	loadRoots = func() ([]string, error) { return []string{workspace}, nil }
-	resetRootsCache()
+	setTestRoots(t, []string{workspace}, "test-api-routes")
 	t.Cleanup(func() {
 		config.DataDir = oldData
-		loadRoots = oldLoad
-		resetRootsCache()
 	})
 
 	mux := http.NewServeMux()
@@ -141,4 +204,23 @@ func TestCmdAPIRoutes(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("empty command = %d %s", rec.Code, rec.Body.String())
 	}
+}
+
+func setTestRoots(t *testing.T, roots []string, version string) {
+	t.Helper()
+	oldLoad := loadProjectRoots
+	oldVersion := projectRootsVersion
+	oldWorktrees := loadWorktrees
+	loadProjectRoots = func() ([]string, error) {
+		return append([]string(nil), roots...), nil
+	}
+	projectRootsVersion = func() string { return version }
+	loadWorktrees = func(string) ([]projects.WorktreeInfo, error) { return nil, nil }
+	resetRootsCache()
+	t.Cleanup(func() {
+		loadProjectRoots = oldLoad
+		projectRootsVersion = oldVersion
+		loadWorktrees = oldWorktrees
+		resetRootsCache()
+	})
 }
