@@ -18,3 +18,8 @@ export function withTerminalMode(search: URLSearchParams, mode: TerminalTabMode)
     }
     return next;
 }
+
+/** A project/worktree dir wins; without a project, Terminal and Cmd run in home. */
+export function terminalWorkDir(projectDir: string, homeDir: string): string {
+    return projectDir.trim() || homeDir.trim();
+}

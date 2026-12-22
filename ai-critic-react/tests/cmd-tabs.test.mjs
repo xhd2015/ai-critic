@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { terminalModeFromSearch, withTerminalMode } from '../src/v2/mcc/cmd/terminalMode.ts';
+import { terminalModeFromSearch, terminalWorkDir, withTerminalMode } from '../src/v2/mcc/cmd/terminalMode.ts';
 import {
     addCmdTab,
     closeCmdTab,
@@ -40,6 +40,13 @@ test('mode switch preserves other query params and uses tab=cmd only for Cmd', (
     const cmd = withTerminalMode(terminal, 'cmd');
     assert.equal(cmd.get('tab'), 'cmd');
     assert.equal(cmd.get('terminal'), 'abc');
+});
+
+test('a project dir wins over home; without a project home is the working dir', () => {
+    assert.equal(terminalWorkDir('/repo/wt', '/Users/x'), '/repo/wt');
+    assert.equal(terminalWorkDir('', '/Users/x'), '/Users/x');
+    assert.equal(terminalWorkDir('  ', '/Users/x'), '/Users/x');
+    assert.equal(terminalWorkDir('', ''), '');
 });
 
 test('Cmd tabs add increasing serials, activate the new tab and close to a neighbour', () => {

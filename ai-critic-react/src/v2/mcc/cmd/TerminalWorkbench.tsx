@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { fetchHomeDir } from '../../../api/files';
 import { fetchTerminalSessions } from '../../../api/terminal';
 import { TerminalManager, type TerminalManagerHandle } from '../terminal/TerminalManager';
 import { CmdWorkspace } from './CmdWorkspace';
@@ -11,7 +12,7 @@ import {
     writeCmdTabs,
     type CmdTabState,
 } from './cmdTabsState';
-import { terminalModeFromSearch, withTerminalMode, type TerminalTabMode } from './terminalMode';
+import { terminalModeFromSearch, terminalWorkDir, withTerminalMode, type TerminalTabMode } from './terminalMode';
 
 type PendingOpen = { name: string; cwd?: string; initialCommand?: string };
 
@@ -26,14 +27,32 @@ export const TerminalWorkbench = forwardRef<TerminalManagerHandle, {
     const [searchParams, setSearchParams] = useSearchParams();
     const mode = terminalModeFromSearch(searchParams);
     const storage = typeof window !== 'undefined' ? window.localStorage : undefined;
+    const [homeDir, setHomeDir] = useState('');
     const [cmdTabs, setCmdTabs] = useState<CmdTabState>(() => readCmdTabs(storage, dir));
     const terminalRef = useRef<TerminalManagerHandle>(null);
     const pendingOpenRef = useRef<PendingOpen | null>(null);
     const pendingCreateRef = useRef<Parameters<TerminalManagerHandle['createTab']>[0] | undefined | null>(null);
+    const workDir = terminalWorkDir(dir, homeDir);
 
     useEffect(() => {
-        setCmdTabs(readCmdTabs(storage, dir));
-    }, [dir, storage]);
+        if (dir) {
+            setHomeDir('');
+            return;
+        }
+        let cancelled = false;
+        fetchHomeDir()
+            .then(home => {
+                if (!cancelled) setHomeDir(typeof home === 'string' ? home.trim() : '');
+            })
+            .catch(() => {
+                if (!cancelled) setHomeDir('');
+            });
+        return () => { cancelled = true; };
+    }, [dir]);
+
+    useEffect(() => {
+        setCmdTabs(readCmdTabs(storage, workDir));
+    }, [workDir, storage]);
 
     useEffect(() => {
         if (mode !== 'terminal') return;
@@ -60,9 +79,9 @@ export const TerminalWorkbench = forwardRef<TerminalManagerHandle, {
 
     function openCmd() {
         if (cmdTabs.serials.length === 0) {
-            const restored = readCmdTabs(storage, dir);
+            const restored = readCmdTabs(storage, workDir);
             setCmdTabs(restored);
-            writeCmdTabs(storage, dir, restored);
+            writeCmdTabs(storage, workDir, restored);
         }
         setMode('cmd');
     }
@@ -70,19 +89,19 @@ export const TerminalWorkbench = forwardRef<TerminalManagerHandle, {
     function selectTab(serial: number) {
         const next = selectCmdTab(cmdTabs, serial);
         setCmdTabs(next);
-        writeCmdTabs(storage, dir, next);
+        writeCmdTabs(storage, workDir, next);
     }
 
     function addTab() {
         const next = addCmdTab(cmdTabs);
         setCmdTabs(next);
-        writeCmdTabs(storage, dir, next);
+        writeCmdTabs(storage, workDir, next);
     }
 
     function closeTab(serial: number) {
         const next = closeCmdTab(cmdTabs, serial);
         setCmdTabs(next);
-        writeCmdTabs(storage, dir, next);
+        writeCmdTabs(storage, workDir, next);
         if (next.serials.length === 0) setMode('terminal');
     }
 
@@ -109,7 +128,7 @@ export const TerminalWorkbench = forwardRef<TerminalManagerHandle, {
     if (mode === 'cmd') {
         if (cmdTabs.serials.length === 0) return null;
         return <CmdWorkspace
-            dir={dir}
+            dir={workDir}
             tabs={cmdTabs}
             visible={isVisible}
             onSelectTab={selectTab}
@@ -123,7 +142,7 @@ export const TerminalWorkbench = forwardRef<TerminalManagerHandle, {
         ref={terminalRef}
         isVisible={isVisible}
         loadSessions={fetchTerminalSessions}
-        defaultCwd={dir}
-        onOpenCmd={dir ? openCmd : undefined}
+        defaultCwd={workDir}
+        onOpenCmd={workDir ? openCmd : undefined}
     />;
 });
