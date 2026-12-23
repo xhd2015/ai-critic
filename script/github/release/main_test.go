@@ -130,13 +130,25 @@ func TestAssetName(t *testing.T) {
 	}
 }
 
+func TestRemoteAgentAssetName(t *testing.T) {
+	got := remoteAgentAssetName("v0.0.75", spec{OS: "linux", Arch: "amd64"})
+	const want = "remote-agent-v0.0.75-linux-amd64"
+	if got != want {
+		t.Fatalf("remoteAgentAssetName = %q, want %q", got, want)
+	}
+}
+
 func TestPlannedAssetNamesDefaultMatrix(t *testing.T) {
 	got := plannedAssetNames("v0.0.75", defaultSpecs)
 	want := []string{
 		"ai-critic-server-v0.0.75-darwin-amd64",
+		"remote-agent-v0.0.75-darwin-amd64",
 		"ai-critic-server-v0.0.75-darwin-arm64",
+		"remote-agent-v0.0.75-darwin-arm64",
 		"ai-critic-server-v0.0.75-linux-amd64",
+		"remote-agent-v0.0.75-linux-amd64",
 		"ai-critic-server-v0.0.75-linux-arm64",
+		"remote-agent-v0.0.75-linux-arm64",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("planned = %v, want %v", got, want)

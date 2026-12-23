@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/xhd2015/agent-pro/pkgs/containers/podman"
 	"github.com/xhd2015/ai-critic/script/lib"
 	githublib "github.com/xhd2015/kool/pkgs/github"
 	"github.com/xhd2015/kool/pkgs/release"
@@ -32,9 +33,10 @@ Usage: go run ./script/github/release [options]
 
 Release ai-critic fat multi-platform binaries to GitHub Releases.
 
-Asset names (binaries):
-  ai-critic-server-{tag}-{os}-{arch}
-  e.g. ai-critic-server-v0.0.75-linux-amd64
+Asset names:
+  ai-critic-server-{tag}-{os}-{arch}   the server
+  remote-agent-{tag}-{os}-{arch}       the remote-agent CLI (gitp2p, tunnel peer)
+  e.g. ai-critic-server-v0.0.75-linux-amd64, remote-agent-v0.0.75-linux-amd64
 
   Install with:
     curl -fsSL https://raw.githubusercontent.com/xhd2015/ai-critic/master/install.sh | bash
@@ -145,6 +147,7 @@ func handle(args []string) error {
 		}
 		for _, s := range specs {
 			fmt.Printf("[dry-run] would build: %s\n", assetName(tag, s))
+			fmt.Printf("[dry-run] would build: %s\n", remoteAgentAssetName(tag, s))
 		}
 		if !includeWindows {
 			fmt.Println("[dry-run] skipped: windows/amd64 windows/arm64 (pass --include-windows; the server does not build for Windows yet)")
@@ -182,16 +185,26 @@ func handle(args []string) error {
 	return nil
 }
 
-// assetName is the released artifact basename; install.sh uses the same formula.
+// remoteAgentName is the CLI binary shipped beside the server.
+const remoteAgentName = "remote-agent"
+
+// assetName is the released server artifact basename; install.sh uses the same formula.
 func assetName(tag string, s spec) string {
 	return fmt.Sprintf("%s-%s-%s-%s", lib.BinaryName, tag, s.OS, s.Arch)
 }
 
-// plannedAssetNames lists every artifact for tag + specs.
+// remoteAgentAssetName is the remote-agent artifact basename.
+func remoteAgentAssetName(tag string, s spec) string {
+	return fmt.Sprintf("%s-%s-%s-%s", remoteAgentName, tag, s.OS, s.Arch)
+}
+
+// plannedAssetNames lists every artifact for tag + specs: the server and the
+// remote-agent, one of each per target.
 func plannedAssetNames(tag string, specs []spec) []string {
-	out := make([]string, 0, len(specs))
+	out := make([]string, 0, 2*len(specs))
 	for _, s := range specs {
 		out = append(out, assetName(tag, s))
+		out = append(out, remoteAgentAssetName(tag, s))
 	}
 	return out
 }
@@ -232,9 +245,10 @@ func prebuild(root string) error {
 	return nil
 }
 
-// buildAll cross-compiles every spec into root and returns the asset paths.
+// buildAll cross-compiles every spec into root and returns the asset paths:
+// for each target the server and the remote-agent CLI.
 func buildAll(root, tag string, specs []spec) ([]string, error) {
-	files := make([]string, 0, len(specs))
+	files := make([]string, 0, 2*len(specs))
 	for _, s := range specs {
 		name := assetName(tag, s)
 		out := filepath.Join(root, name)
@@ -254,8 +268,37 @@ func buildAll(root, tag string, specs []spec) ([]string, error) {
 			return nil, fmt.Errorf("built binary missing or empty: %s", out)
 		}
 		files = append(files, out)
+
+		cliName := remoteAgentAssetName(tag, s)
+		cliOut := filepath.Join(root, cliName)
+		fmt.Printf("==> build: %s\n", cliName)
+		if err := buildRemoteAgent(root, s, cliOut); err != nil {
+			return nil, fmt.Errorf("build remote-agent %s/%s: %w", s.OS, s.Arch, err)
+		}
+		st, err = os.Stat(cliOut)
+		if err != nil || st.Size() == 0 {
+			return nil, fmt.Errorf("built binary missing or empty: %s", cliOut)
+		}
+		files = append(files, cliOut)
 	}
 	return files, nil
+}
+
+// buildRemoteAgent cross-compiles ./cmd/remote-agent the way lib.BuildServer
+// builds the server: CGO off, GOFLAGS dropped, so the host's flags do not leak
+// into the target.
+func buildRemoteAgent(root string, s spec, out string) error {
+	env := podman.FilterEnv(os.Environ(), "GOFLAGS")
+	env = append(env, "GOOS="+s.OS, "GOARCH="+s.Arch, "CGO_ENABLED=0")
+	build := exec.Command("go", "build", "-trimpath", "-o", out, "./cmd/remote-agent")
+	build.Dir = root
+	build.Env = env
+	build.Stdout = os.Stdout
+	build.Stderr = os.Stderr
+	if err := build.Run(); err != nil {
+		return fmt.Errorf("go build ./cmd/remote-agent: %w", err)
+	}
+	return nil
 }
 
 // getOrCreateRelease finds the release by tag or creates it with a body.

@@ -33,16 +33,17 @@ import (
 	serverappmon "github.com/xhd2015/ai-critic/server/appmon"
 	"github.com/xhd2015/ai-critic/server/auth"
 	"github.com/xhd2015/ai-critic/server/bookmarks"
-	"github.com/xhd2015/ai-critic/server/cmdapi"
 	"github.com/xhd2015/ai-critic/server/browser"
 	"github.com/xhd2015/ai-critic/server/checkpoint"
 	cloudflareSettings "github.com/xhd2015/ai-critic/server/cloudflare"
 	"github.com/xhd2015/ai-critic/server/cloudflare/unified_tunnel"
 	servercloudflared "github.com/xhd2015/ai-critic/server/cloudflared"
+	"github.com/xhd2015/ai-critic/server/cmdapi"
 	serverconfig "github.com/xhd2015/ai-critic/server/config"
 	"github.com/xhd2015/ai-critic/server/crontasks"
 	serverdiskmon "github.com/xhd2015/ai-critic/server/diskmon"
 	"github.com/xhd2015/ai-critic/server/domains"
+	"github.com/xhd2015/ai-critic/server/downloads"
 	"github.com/xhd2015/ai-critic/server/encrypt"
 	"github.com/xhd2015/ai-critic/server/env"
 	"github.com/xhd2015/ai-critic/server/eventbus"
@@ -309,6 +310,11 @@ func Serve(port int, dev bool) error {
 	if err != nil {
 		return err
 	}
+
+	// Files under <DataDir>/downloads, by name and per-file access list. Not
+	// under /api: a browser follows a download link without the auth middleware
+	// in the way, and the handler applies the server's own rule itself.
+	downloads.Register(mux)
 
 	// Loopback event-bus publish listener (hard-fails if port in use when enabled).
 	if err := eventbus.StartFromConfig(); err != nil {

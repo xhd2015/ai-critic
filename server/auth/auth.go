@@ -67,6 +67,47 @@ func loadAndCheckToken(token string) (initialized bool, valid bool) {
 	return true, tokens[token]
 }
 
+// RequestAuth is what the server's own authentication says about one request:
+// whether the server has been initialized at all (a credentials file holding at
+// least one token), and whether the request carries one of those tokens.
+type RequestAuth struct {
+	Initialized bool
+	Authorized  bool
+}
+
+// requestToken reads the session token a request carries: the cookie, the
+// Bearer header, or neither. Both at once must agree, otherwise the request
+// carries no usable token.
+func requestToken(r *http.Request) (token string, conflict bool) {
+	var cookieToken string
+	if cookie, err := r.Cookie(CookieName()); err == nil {
+		cookieToken = cookie.Value
+	}
+
+	var bearerToken string
+	authHeader := r.Header.Get("Authorization")
+	if strings.HasPrefix(authHeader, "Bearer ") {
+		bearerToken = strings.TrimPrefix(authHeader, "Bearer ")
+	}
+
+	if cookieToken != "" && bearerToken != "" && cookieToken != bearerToken {
+		return "", true
+	}
+	if cookieToken != "" {
+		return cookieToken, false
+	}
+	return bearerToken, false
+}
+
+// AuthorizeRequest applies the middleware's rule to one request, so a handler
+// outside /api (a download link a browser opens, an embedded client asking for
+// a file) reaches the same verdict without a second implementation.
+func AuthorizeRequest(r *http.Request) RequestAuth {
+	token, conflict := requestToken(r)
+	initialized, valid := loadAndCheckToken(token)
+	return RequestAuth{Initialized: initialized, Authorized: valid && !conflict}
+}
+
 // Middleware returns an http.Handler that checks for a valid auth cookie.
 // When the server is not initialized (credentials file missing or empty),
 // API requests return a "not_initialized" error so the frontend can show setup UI.
@@ -95,44 +136,15 @@ func Middleware(next http.Handler, skipPaths []string) http.Handler {
 			return
 		}
 
-		// Get token from cookie
-		var cookieToken string
-		if cookie, err := r.Cookie(CookieName()); err == nil {
-			cookieToken = cookie.Value
-		}
-
-		// Get token from Authorization header (Bearer token)
-		var bearerToken string
-		authHeader := r.Header.Get("Authorization")
-		if strings.HasPrefix(authHeader, "Bearer ") {
-			bearerToken = strings.TrimPrefix(authHeader, "Bearer ")
-		}
-
-		// If both cookie and bearer token are present, they must match
-		if cookieToken != "" && bearerToken != "" && cookieToken != bearerToken {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized"})
-			return
-		}
-
-		// Use whichever token is available
-		token := cookieToken
-		if token == "" {
-			token = bearerToken
-		}
-
-		// Load credentials once: check initialization and token validity
-		initialized, valid := loadAndCheckToken(token)
-
-		if !initialized {
+		verdict := AuthorizeRequest(r)
+		if !verdict.Initialized {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			json.NewEncoder(w).Encode(map[string]string{"error": "not_initialized"})
 			return
 		}
 
-		if !valid {
+		if !verdict.Authorized {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized"})
