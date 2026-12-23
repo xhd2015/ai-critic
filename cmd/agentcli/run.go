@@ -250,7 +250,9 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	case "usage":
 		return runUsage(resolve, rest)
 	case "skill":
-		return agentskill.Handle(rest)
+		// devpod-agent skill … arrives as `--alias devpod`: the wrapper name is
+		// the CLI the skill's gitp2p topic writes its commands in.
+		return agentskill.HandleWith(agentskill.Options{AliasBinary: aliasCLIPrefix(aliasName)}, rest)
 	case "openclaw":
 		return runOpenClaw(resolve, rest)
 	case "ws-proxy":

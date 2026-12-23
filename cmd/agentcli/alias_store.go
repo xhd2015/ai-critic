@@ -118,6 +118,25 @@ func saveAliasStore(st *aliasStore) error {
 	return os.WriteFile(path, data, 0600)
 }
 
+// aliasCLIPrefix is the wrapper name an --alias invocation arrived through
+// (`devpod-agent` for `--alias devpod`), empty when remote-agent itself was
+// called or the alias is not recorded: the skill surface writes that name into
+// the gitp2p topic's commands.
+func aliasCLIPrefix(aliasName string) string {
+	if aliasName == "" {
+		return ""
+	}
+	st, err := loadAliasStore()
+	if err != nil {
+		return ""
+	}
+	entry := st.Find(aliasName)
+	if entry == nil {
+		return ""
+	}
+	return entry.Binary
+}
+
 // Find returns the alias with the given name, or nil.
 func (st *aliasStore) Find(name string) *aliasEntry {
 	if st == nil {

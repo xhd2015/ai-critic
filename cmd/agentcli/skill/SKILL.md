@@ -28,6 +28,7 @@ remote-agent skill --list
 - `remote-agent` exec / upload / service / cron / git / server / request
 - Long-lived remote processes; scheduled **remote** shell; Mac→remote files
 - Another server than the default → its alias wrapper (`xdev-agent exec …`)
+- Edit here, run lint / build / test on the remote → topic **`gitp2p`** (mirror the checkout first)
 - Go module cache via GOPROXY (`go` topic), not a mounted network FS
 - Expose a running port at a domain the user names → `port mapping` (`port` topic)
 - Reach a server port from this machine without exposing it → `port forward` (`port` topic)
@@ -66,6 +67,7 @@ remote-agent skill --list
 | `cron` | Remote schedules |
 | `seal` | `remote-agent-manager devbox refresh` + `/root/.smc` sync |
 | `git` | Remote clone/fetch/pull/push |
+| `gitp2p` | Mirror this machine's checkout to the remote host (status / sync / mirror) and run build / test there |
 | `server` | `build-next` / `restart` streams |
 | `request` | Arbitrary API paths |
 | `proxy` | List configured HTTP proxies |
@@ -91,6 +93,7 @@ remote-agent skill --list
 | Scheduled remote shell | → **`cron`** |
 | Token refresh | → **`seal`** |
 | Remote git | → **`git`** |
+| Mirror this checkout and run the tests on the remote | → **`gitp2p`** |
 | Build-next / restart | → **`server`** |
 | Raw HTTP API | → **`request`** |
 | Publish a port at a stable hostname | → topic **`port`** |
