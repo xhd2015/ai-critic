@@ -308,12 +308,22 @@ func (a *peerAuthWriter) pump() error {
 				return nil
 			}
 			end := idx + len(headEnd)
-			out, chunked, contentLen := a.rewriteHead(a.in[:end])
+			out, chunked, contentLen, upgrade := a.rewriteHead(a.in[:end])
 			if _, err := a.w.Write(out); err != nil {
 				return err
 			}
 			a.in = a.in[end:]
 			switch {
+			case upgrade:
+				// An upgraded connection (a WebSocket) stops being HTTP after this
+				// head: the bytes that follow are frames of the new protocol, not
+				// another request, so they pass through untouched.
+				a.state = authStateHead
+				if _, err := a.w.Write(a.in); err != nil {
+					return err
+				}
+				a.in = a.in[:0]
+				a.state = authStateRaw
 			case chunked:
 				a.state = authStateChunkSize
 			case contentLen > 0:
@@ -415,8 +425,9 @@ func (a *peerAuthWriter) pump() error {
 }
 
 // rewriteHead replaces (or adds) the Authorization line of one request head
-// and reports how the body that follows is framed.
-func (a *peerAuthWriter) rewriteHead(head []byte) (out []byte, chunked bool, contentLen int64) {
+// and reports how the body that follows is framed, or that the request is an
+// upgrade whose connection becomes something other than HTTP.
+func (a *peerAuthWriter) rewriteHead(head []byte) (out []byte, chunked bool, contentLen int64, upgrade bool) {
 	lines := bytes.Split(head[:len(head)-len(headEnd)], crlf)
 	var buf bytes.Buffer
 	// Request line first.
@@ -440,6 +451,10 @@ func (a *peerAuthWriter) rewriteHead(head []byte) (out []byte, chunked bool, con
 			if strings.Contains(strings.ToLower(string(line)), "chunked") {
 				chunked = true
 			}
+		case strings.EqualFold(string(bytes.TrimSpace(name)), "Upgrade"):
+			if len(bytes.TrimSpace(line[bytes.IndexByte(line, ':')+1:])) > 0 {
+				upgrade = true
+			}
 		case strings.EqualFold(string(bytes.TrimSpace(name)), "Content-Length"):
 			if i := bytes.IndexByte(line, ':'); i >= 0 {
 				if n, err := strconv.ParseInt(strings.TrimSpace(string(line[i+1:])), 10, 64); err == nil {
@@ -455,5 +470,5 @@ func (a *peerAuthWriter) rewriteHead(head []byte) (out []byte, chunked bool, con
 		buf.Write(crlf)
 	}
 	buf.Write(crlf)
-	return buf.Bytes(), chunked, contentLen
+	return buf.Bytes(), chunked, contentLen, upgrade
 }

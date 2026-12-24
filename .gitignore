@@ -16,6 +16,7 @@ dist
 /rules
 /ai-critic-server-linux-amd64*
 /ai-critic-server-*
+/remote-agent-v*
 
 # GitHub release upload token (script/github/release)
 .upload-credentials.json

@@ -42,6 +42,11 @@ func TestPeerAuthWriter_RewritesEachRequestHead(t *testing.T) {
 			want: "GET /a HTTP/1.1\r\nAuthorization: Bearer tok\r\n\r\nGET /b HTTP/1.1\r\nContent-Length: 3\r\nAuthorization: Bearer tok\r\n\r\nabc",
 		},
 		{
+			name: "an upgrade head is followed by opaque frames",
+			in:   "GET /api/exec/ws HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n\x81\x02hiGET /not-a-head HTTP/1.1\r\n\r\n",
+			want: "GET /api/exec/ws HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nAuthorization: Bearer tok\r\n\r\n\x81\x02hiGET /not-a-head HTTP/1.1\r\n\r\n",
+		},
+		{
 			name: "chunked body passes and next head is rewritten",
 			in: "POST /u HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n" +
 				"5\r\nhello\r\n0\r\n\r\n" +

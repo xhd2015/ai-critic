@@ -134,8 +134,10 @@ stops being read rather than buffering without bound.
 On `dial` the peer dials the forward target and replies `dial-ok`; on failure it
 replies `dial-err` with the reason. It then copies bytes. Its one HTTP-aware
 step is in the client→server direction: for each request head it replaces (or
-adds) `Authorization: Bearer <forward token>`. Bodies, SSE frames, WebSocket
-frames and everything else pass untouched.
+adds) `Authorization: Bearer <forward token>`. A head that asks for an upgrade
+ends the HTTP framing on that stream — the bytes after it belong to the
+upgraded protocol and pass untouched, so a WebSocket works. Bodies, SSE frames
+and everything else pass untouched too.
 
 ## 5. Credentials and trust
 
