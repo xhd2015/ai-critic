@@ -29,6 +29,11 @@ import (
 // given: the ai-critic server this machine runs.
 const defaultTunnelForward = "http://127.0.0.1:23712"
 
+// forwardLocal is the --forward value that names this machine's own ai-critic
+// server (defaultTunnelForward). A bootstrap script writes `--forward local`
+// so it carries no literal address and the same line is right on every host.
+const forwardLocal = "local"
+
 // peerForward is the target a dial frame connects to, and the credential the
 // peer attaches to each forwarded request.
 type peerForward struct {
@@ -39,12 +44,13 @@ type peerForward struct {
 
 func newPeerForward(rawTarget, tokenFile string) (*peerForward, error) {
 	target := strings.TrimSpace(rawTarget)
-	if target == "" {
+	switch target {
+	case "", forwardLocal:
 		target = defaultTunnelForward
 	}
 	u, err := url.Parse(target)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return nil, fmt.Errorf("invalid --forward %q: want http://host:port", rawTarget)
+		return nil, fmt.Errorf("invalid --forward %q: want %q or http://host:port", rawTarget, forwardLocal)
 	}
 	tokenFile = strings.TrimSpace(tokenFile)
 	if tokenFile == "" {

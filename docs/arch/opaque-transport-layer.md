@@ -124,9 +124,12 @@ stops being read rather than buffering without bound.
 
 `service --sys tunnel register --name NAME <url>` gains:
 
-- `--forward URL` (default `http://127.0.0.1:23712`): the peer-local address a
-  `dial` stream connects to. Fixed for the life of the registration; a client
-  cannot ask for another host or port.
+- `--forward ADDR` (default `local`, i.e. `http://127.0.0.1:23712`): the
+  peer-local address a `dial` stream connects to — the literal value `local`
+  names this machine's own ai-critic server, so a bootstrap script carries no
+  literal address, or an explicit `http://host:port` names another one. Fixed
+  for the life of the registration; a client cannot ask for another host or
+  port.
 - `--forward-token-file PATH` (default `$AI_CRITIC_HOME/server-credentials`,
   which is where the pod's server writes its token): the credential the peer
   attaches to the requests it forwards.

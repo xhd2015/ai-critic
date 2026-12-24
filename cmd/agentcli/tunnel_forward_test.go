@@ -129,6 +129,92 @@ func TestNewPeerForward_DefaultsAndValidation(t *testing.T) {
 	if _, err := newPeerForward("ftp://example", cred); err == nil {
 		t.Fatal("want an error for a non-http forward target")
 	}
+
+	// --forward local names this machine's own ai-critic server; a literal
+	// address still works for another target.
+	cases := []struct {
+		raw     string
+		want    string
+		wantErr string
+	}{
+		{raw: "local", want: defaultTunnelForward},
+		{raw: "  local ", want: defaultTunnelForward},
+		{raw: "", want: defaultTunnelForward},
+		{raw: "http://127.0.0.1:9000", want: "http://127.0.0.1:9000"},
+		{raw: "Local", wantErr: "local"},
+		{raw: "localhost", wantErr: "local"},
+		{raw: "127.0.0.1:23712", wantErr: "local"},
+	}
+	for _, tc := range cases {
+		fwd, err := newPeerForward(tc.raw, cred)
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("--forward %q: err = %v, want an error naming %q", tc.raw, err, tc.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), `"local"`) {
+				t.Errorf("--forward %q: error %q should suggest the local sentinel", tc.raw, err.Error())
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("--forward %q: %v", tc.raw, err)
+			continue
+		}
+		if fwd.target.String() != tc.want {
+			t.Errorf("--forward %q: target = %q, want %q", tc.raw, fwd.target, tc.want)
+		}
+	}
+}
+
+// TestParseTunnelRegisterFlags_Forward pins the flag surface the bootstrap
+// scripts rely on: --forward takes the literal value local (or a URL), and is
+// omitted for the default.
+func TestParseTunnelRegisterFlags_Forward(t *testing.T) {
+	const registerURL = "https://owner.example/api/tunnel/register?name=work.dev&token=abc"
+
+	name, forward, tokenFile, rest, err := parseTunnelRegisterFlags([]string{
+		"--name", "work.dev", "--forward", "local", registerURL,
+	})
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if name != "work.dev" || forward != "local" {
+		t.Fatalf("name = %q forward = %q, want work.dev / local", name, forward)
+	}
+	if tokenFile != "" {
+		t.Fatalf("tokenFile = %q, want empty (default path)", tokenFile)
+	}
+	if len(rest) != 1 || rest[0] != registerURL {
+		t.Fatalf("rest = %v, want the register url", rest)
+	}
+
+	// The equals form carries the same value.
+	_, forward, _, rest, err = parseTunnelRegisterFlags([]string{
+		"--name", "work.dev", "--forward=local", registerURL,
+	})
+	if err != nil || forward != "local" || len(rest) != 1 {
+		t.Fatalf("equals form: forward=%q rest=%v err=%v", forward, rest, err)
+	}
+
+	// Omitting --forward keeps the default target.
+	_, forward, tokenFile, rest, err = parseTunnelRegisterFlags([]string{
+		"--name", "work.dev", registerURL,
+	})
+	if err != nil || forward != "" || tokenFile != "" || len(rest) != 1 {
+		t.Fatalf("default: forward=%q tokenFile=%q rest=%v err=%v", forward, tokenFile, rest, err)
+	}
+
+	// A bare --forward is not allowed: the value is required (local or a URL).
+	if _, _, _, _, err := parseTunnelRegisterFlags([]string{"--name", "work.dev", "--forward"}); err == nil {
+		t.Fatal("bare --forward should report that it needs a value")
+	}
+
+	// The help documents the sentinel and the default.
+	for _, want := range []string{"--forward ADDR", `"local"`, "Default: local."} {
+		if !strings.Contains(serviceSysTunnelRegisterHelp, want) {
+			t.Errorf("register help missing %q", want)
+		}
+	}
 }
 
 // TestRunPeerDial_CopiesBothWays runs one dial against a real TCP listener: the

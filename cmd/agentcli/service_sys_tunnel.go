@@ -90,9 +90,10 @@ Tunnel Service owner (for example the macmini's ai-critic server).
 
 Options:
   --name NAME                Peer name to register as (required).
-  --forward URL              Address a dialled stream connects to on this
-                             machine (default: http://127.0.0.1:23712, the
-                             ai-critic server this machine runs).
+  --forward ADDR             Where a dialled stream connects to on this machine:
+                             "local" (the ai-critic server this machine runs,
+                             http://127.0.0.1:23712) or http://host:port.
+                             Default: local.
   --forward-token-file PATH  Where the credential for that server is read from
                              (default: $AI_CRITIC_HOME/server-credentials, else
                              $HOME/.ai-critic/server-credentials). The peer
@@ -295,15 +296,23 @@ func runTunnelRevoke(resolve func() (*client.Client, error), args []string) erro
 // required on this machine. It dials the signed URL outbound, keeps the
 // WebSocket open, reconnects on network errors, and executes forwarded
 // commands locally.
-func runTunnelRegister(args []string) error {
-	var name, forwardTarget, forwardTokenFile string
-	args, err := flags.
+// parseTunnelRegisterFlags parses the register command's flags and leaves the
+// positional <url> in rest. It is separate from the reconnect loop so tests can
+// drive the flag surface (notably `--forward local`) without opening a tunnel.
+func parseTunnelRegisterFlags(args []string) (name, forwardTarget, forwardTokenFile string, rest []string, err error) {
+	rest, err = flags.
 		String("--name", &name).
 		String("--forward", &forwardTarget).
 		String("--forward-token-file", &forwardTokenFile).
 		HelpFunc("-h,--help", func() { fmt.Print(serviceSysTunnelRegisterHelp) }).
 		HelpNoExit().
 		Parse(args)
+	return name, forwardTarget, forwardTokenFile, rest, err
+}
+
+func runTunnelRegister(args []string) error {
+	name, forwardTarget, forwardTokenFile, rest, err := parseTunnelRegisterFlags(args)
+	args = rest
 	if err != nil {
 		if errors.Is(err, flags.ErrHelp) {
 			return nil
