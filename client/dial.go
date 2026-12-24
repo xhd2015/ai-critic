@@ -183,6 +183,13 @@ func (c *Client) wsEndpointURL(path string) (string, error) {
 	return u.String(), nil
 }
 
+// RequestBase is the base URL this client's requests are addressed to: Server
+// when direct, and under a tunnel the same host with the scheme forced to http,
+// because the stream already lands on the peer's own plain-HTTP server. A host
+// that builds URLs for this client's server (for example the pty client) uses
+// this instead of Server.
+func (c *Client) RequestBase() string { return c.requestBase() }
+
 // requestBase is the base URL requests are sent to. Under a tunnel it is the
 // same host the alias named with the scheme forced to http: the dialer carries
 // the bytes to the peer, whose own server speaks plain HTTP.

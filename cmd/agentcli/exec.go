@@ -27,15 +27,15 @@ Arguments after the command are forwarded verbatim, so 'exec ls -la /tmp'
 needs no separator. A leading '--' is accepted and ignored.
 
 Options (must come before the command):
-  --tunnel NAME                  run the command on a peer registered on the
-                                 server's Tunnel Service instead of on the
-                                 server itself (cannot be combined with --server
-                                 or --token; an --alias may record a tunnel, and
-                                 an explicit --tunnel must match it). --user
-                                 needs a peer registered as root (or as an
-                                 account allowed to act for others); a peer
-                                 registered as an ordinary user serves only that
-                                 user. --with-tmp-credential is not supported.
+  --tunnel NAME                  reach the peer registered on the server's Tunnel
+                                 Service — its own ai-critic server — instead of
+                                 the server itself (cannot be combined with
+                                 --server or --token; an --alias may record a
+                                 tunnel, and an explicit --tunnel must match
+                                 it). The command is an ordinary server API call,
+                                 so --user, --dir and --with-tmp-credential and
+                                 an interactive session all work as they do
+                                 directly.
   --user NAME                    run as that remote user through a login shell.
                                  The argv is forwarded element-for-element
                                  (/sbin/runuser -u NAME -- bash -lc
@@ -84,14 +84,6 @@ type execInherited struct {
 	User        string
 	Credentials []string
 	Dir         string
-	// Tunnel names a peer registered on the server's Tunnel Service. Empty
-	// means a direct server exec.
-	Tunnel string
-	// TunnelAlias names the alias that recorded Tunnel, "" when --tunnel named
-	// it directly. An interactive session cannot go through a tunnel, and an
-	// alias is a user asking for that server rather than for a tunnel, so it
-	// falls back to a direct session with a note; an explicit --tunnel refuses.
-	TunnelAlias string
 }
 
 type execFlags struct {
@@ -351,18 +343,8 @@ func runExec(resolve func() (*client.Client, error), args []string, inh execInhe
 		return err
 	}
 
-	if inh.Tunnel != "" && len(creds) > 0 {
-		// The tunnel forwards argv and stdin only: a credential installed on the
-		// server would never reach the peer, so refuse instead of silently
-		// running without it.
-		return fmt.Errorf("exec: --with-tmp-credential is not supported through --tunnel")
-	}
-
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 	if interactive {
-		if tunnelErr := applyInteractiveTunnel(inh.Tunnel, inh.TunnelAlias, os.Stderr); tunnelErr != nil {
-			return tunnelErr
-		}
 		return runExecInteractive(resolve, argv, flags.User, creds)
 	}
 
@@ -385,12 +367,7 @@ func runExec(resolve func() (*client.Client, error), args []string, inh execInhe
 			os.Stderr.WriteString(ev.Data)
 		}
 	}
-	var exitCode int
-	if inh.Tunnel != "" {
-		exitCode, err = cli.TunnelExec(inh.Tunnel, req, handler)
-	} else {
-		exitCode, err = cli.Exec(req, handler)
-	}
+	exitCode, err := cli.Exec(req, handler)
 	if err != nil {
 		return err
 	}
@@ -403,34 +380,13 @@ func runExec(resolve func() (*client.Client, error), args []string, inh execInhe
 	return nil
 }
 
-// applyInteractiveTunnel settles what an interactive 'exec' does with the
-// invocation's tunnel. A PTY cannot cross a tunnel, so an explicit --tunnel is
-// refused; a tunnel recorded on an --alias falls back to a direct session with a
-// note, because the alias names the server and a live session is what the user
-// asked for.
-func applyInteractiveTunnel(tunnel, alias string, stderr io.Writer) error {
-	if tunnel == "" {
-		return nil
-	}
-	if alias == "" {
-		return fmt.Errorf("exec: --tunnel does not support interactive PTY sessions; pipe stdin instead")
-	}
-	if stderr != nil {
-		fmt.Fprintf(stderr, "note: alias %q records tunnel %q; an interactive session runs directly on the server\n", alias, tunnel)
-	}
-	return nil
-}
-
 func runExecInteractive(resolve func() (*client.Client, error), args []string, user string, creds []client.ExecTmpCredential) error {
 	cli, err := resolve()
 	if err != nil {
 		return err
 	}
 
-	c := &ptyclient.Client{
-		BaseURL:   cli.Server,
-		AuthToken: cli.Token,
-	}
+	c := ptyClientFrom(cli)
 	opts := ptyclient.ExecOptions{
 		Argv:           args,
 		User:           user,

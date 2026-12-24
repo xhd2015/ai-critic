@@ -51,11 +51,10 @@ Options:
                 checkouts never share a remote directory, and nested checkouts
                 mirror nested (a parent worktree holds its children)
   --user NAME   pod user to run as (default: root, which has no toolchain)
-  --tunnel NAME run the remote side through this Tunnel Service peer instead of
-                the server. The peer serves the same API, running on its own
-                machine: registered as root it serves any --user ("~" is that
-                user's home and the files it writes are theirs), registered as
-                an ordinary account it serves only that account. The peer needs
+  --tunnel NAME run the remote side on the ai-critic server of this Tunnel
+                Service peer instead of the target server. The peer serves the
+                same API on its own machine, so --user, "~" and the files it
+                writes mean there what they mean on a direct run. The peer needs
                 no inbound connection: it is already registered on the server
                 this command targets. An --alias that records a tunnel uses it
                 when --tunnel is not given; both may be given only when they
@@ -265,13 +264,7 @@ func runGitP2P(resolve func() (*client.Client, error), inherited tunnelChoice, u
 	if err := resolveRemotePath(&parsed); err != nil {
 		return err
 	}
-	// The transport comes before the first line of output: a tunnel peer that
-	// is unreachable, or a --user the peer cannot serve, fails before anything
-	// is printed as if the run were going ahead.
-	ep, err := newGitP2PEndpoint(cli, &parsed)
-	if err != nil {
-		return err
-	}
+	ep := newGitP2PEndpoint(cli)
 	if !parsed.JSON {
 		printTargetLines(parsed)
 	}
@@ -295,12 +288,6 @@ func printTargetLines(parsed gitP2PArgs) {
 	}
 	if parsed.User != "" {
 		fmt.Printf("as       %s\n", parsed.User)
-		return
-	}
-	if parsed.Tunnel != "" {
-		// A peer serves its own account only; it is unnamed here because its
-		// passwd entry did not resolve, so requests carry no user.
-		fmt.Printf("as       the tunnel peer's own account\n")
 		return
 	}
 	fmt.Printf("as       root (pass --user <name> to use that toolchain)\n")
@@ -1285,8 +1272,19 @@ func (f *httpFetcher) fetchArgs(remote, sha, dstDir string) []string {
 }
 
 func (f *httpFetcher) Fetch(ctx context.Context, remotePath, sha, dstDir string) error {
-	remote := fmt.Sprintf("%s/api/gitp2p/%s",
-		strings.TrimRight(f.cli.Server, "/"), gitp2p.EncodeRepo(remotePath))
+	base := strings.TrimRight(f.cli.Server, "/")
+	if f.cli.Tunnel() != "" {
+		// git speaks HTTP itself and cannot use the client's tunnel transport;
+		// hand it a loopback proxy that forwards each request through the client,
+		// so the objects come from the peer's server the rest of the run uses.
+		proxyURL, stop, err := startGitHTTPProxy(f.cli)
+		if err != nil {
+			return err
+		}
+		defer stop()
+		base = proxyURL
+	}
+	remote := fmt.Sprintf("%s/api/gitp2p/%s", base, gitp2p.EncodeRepo(remotePath))
 	return runGitFetch(ctx, f.fetchArgs(remote, sha, dstDir), f.quiet)
 }
 

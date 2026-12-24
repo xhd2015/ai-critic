@@ -1,8 +1,9 @@
 # The opaque transport layer
 
-Status: **stage 1 of 3** — this document and the wire it describes. Stage 2 moves
-`exec` (including a PTY session) and `gitp2p` onto it; stage 3 moves every other
-command.
+Status: **stage 2 of 3** — the wire (stage 1) and the first two commands on it:
+`exec` (non-interactive and PTY) and `gitp2p` now reach the peer's own server
+through the client's dial seam. Stage 3 moves every other command and makes
+`--tunnel` a transport selection for the whole CLI.
 
 ## 1. The rule
 
@@ -47,6 +48,12 @@ terminal (a PTY) on a host whose `devpod` alias names tunnel `work.dev` printed
 the **host's** identity and a note, while the same command with a piped stdin
 landed in the pod. The command did the right thing by its own lights; the
 architecture is what made "the right thing" invisible.
+
+Since stage 2 that split is gone for `exec` and `gitp2p`: both resolve their
+tunnel in `cmd/agentcli/run.go` and hand it to `client.UseTunnel`, so
+`--tunnel`, the alias record and interactivity need no special case. The
+commands that do not resolve a tunnel yet (`upload`, `port`, `bash`, …) keep
+talking to the alias's Server until stage 3.
 
 ## 3. The target model
 
@@ -152,21 +159,24 @@ other `/api/` route.
 ## 6. What is automatic, and what is not
 
 Automatic because it is HTTP, SSE or a WebSocket over the same server:
-`exec` (non-interactive and PTY via `/api/exec/ws`), `bash` and `terminal`
-(`/api/terminal`), the chunked upload socket, streaming responses, plain
-request/response for every command that exists or will exist.
+`exec` (non-interactive and PTY via `/api/exec/ws`), `gitp2p` (facts, claim,
+init, sync, a fetch's objects), `bash` and `terminal` (`/api/terminal`), the
+chunked upload socket, streaming responses, plain request/response for every
+command that exists or will exist.
 
 The exceptions are named, and each is a seam rather than a per-feature tunnel
 branch:
 
-1. **Dialers built outside `client.Client`.** `ptywrap/client` (a `dot-pkgs/go-pkgs`
-   package, used by `bash`, `terminal` and interactive `exec`) dials with
-   `websocket.DefaultDialer` itself and will need a dialer field before it can
-   ride a tunnel (stage 2). The `client` package's own WebSocket dial sites
-   (`upload_ws.go`, `agent_run.go`, `sshtunnel.go`, `tcpforward.go`) now build
-   their URL with `wsEndpointURL` and dial with `WSDialer`, so they are
-   automatic from here on; the CLI's event-bus dialer takes the same
-   `DialContext` when stage 3 makes the tunnel choice reach every command.
+1. **Dialers built outside `client.Client`.** Two were, and both are closed:
+   `ptywrap/client` (used by `bash`, `terminal` and interactive `exec`) now
+   takes a `DialContext`, which `ptyClientFrom` sets from the client; and a
+   `git fetch` subprocess speaks HTTP itself, so a tunnelled fetch is handed a
+   loopback reverse proxy that forwards each request through the client's
+   transport (`startGitHTTPProxy`). `client`'s own WebSocket dial sites
+   (`upload_ws.go`, `agent_run.go`, `sshtunnel.go`, `tcpforward.go`) build
+   their URL with `wsEndpointURL` and dial with `WSDialer`. The CLI's event-bus
+   dialer takes the same `DialContext` when stage 3 makes the tunnel choice
+   reach every command.
 2. **URLs printed for a browser.** A link a command prints (e.g. a session URL)
    is built from the alias's server, so it points at the owner, not the peer.
    A command that needs a browser-reachable URL for a peer resource still needs
@@ -183,11 +193,15 @@ branch:
   instead of hanging on a frame the peer ignores. An old owner never sends
   `dial`, and an old peer ignores frames it does not know (`readLoop` already
   ignores unknown types).
-- Stage 2 switches `exec` (including interactive) and `gitp2p` to the new
-  transport, removes their tunnel branches from the command layer, updates the
-  ph test / ph uat bootstrap scripts (peer binary version and `--forward`), and
-  restarts the pods. `gitp2p`'s `__gitp2p-peer` helper stays as the fallback for
-  a peer that hosts no server.
+- Stage 2 (done) switched `exec` (including interactive) and `gitp2p` to the
+  transport, removed their tunnel branches from the command layer, and updated
+  the ph test / ph uat bootstrap scripts (peer binary tag and `--forward`) so
+  the pods run a peer that advertises `caps: ["dial"]`.
+- The exec-era wire is kept for one release so an old CLI keeps working against
+  a new peer: the peer still serves `exec` frames and `__gitp2p-peer`, and the
+  owner still serves `POST /api/tunnel/exec`. A new CLI against an old peer
+  fails with `peer does not support the transport layer` — it never falls back
+  to the host. Stage 3 deletes the exec-era handlers and `client.TunnelExec*`.
 - Stage 3 switches the remaining commands and makes `--tunnel` a transport
   selection for the whole CLI (`--no-tunnel` opts out), with a guard test that
   no command constructs its own HTTP or WebSocket client.
@@ -209,8 +223,8 @@ branch:
 
 ## 9. Open items
 
-- The `ptywrap` dialer seam (stage 2) is a dependency change outside this
-  repository (`wrk --bring`).
+- Stage 3 leftovers: the exec-era frames, `/api/tunnel/exec` and
+  `client.TunnelExec*`; the CLI event-bus dialer; the guard test.
 - Connection reuse: `http.Transport` pools connections, and each pooled
   connection is one tunnel stream. Under a tunnel the pool is per client
   instance, which is unchanged from today's direct behaviour; idle streams are

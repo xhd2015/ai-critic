@@ -60,9 +60,14 @@ func runBash(resolve func() (*client.Client, error), args []string) error {
 	return err
 }
 
+// ptyClientFrom builds the ptywrap client for cli. It addresses the same base
+// the rest of the client addresses (a tunnel's base is the peer's plain HTTP
+// server) and dials through the client's DialContext, so an attached terminal
+// and an exec session ride the same transport as every other request.
 func ptyClientFrom(cli *client.Client) *ptyclient.Client {
-	c := ptyclient.NewClient(cli.Server)
+	c := ptyclient.NewClient(cli.RequestBase())
 	c.AuthToken = cli.Token
+	c.DialContext = cli.DialContext
 	return c
 }
 

@@ -1,107 +1,19 @@
 package agentcli
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/xhd2015/ai-critic/client"
 	"github.com/xhd2015/ai-critic/cmd/agentcli/testhooks"
-	"github.com/xhd2015/ai-critic/server/tunnel"
+	ptyclient "github.com/xhd2015/dot-pkgs/go-pkgs/shell/ptywrap/client"
 )
-
-// aliasTunnelServer records what reached a server: a direct exec (/api/exec), a
-// tunneled one (/api/tunnel/exec), or a ping. Both exec endpoints answer with a
-// successful NDJSON stream, so the client path completes for real.
-type aliasTunnelServer struct {
-	*httptest.Server
-
-	mu       sync.Mutex
-	direct   [][]string
-	tunneled [][]string
-	tunnels  []string
-	pings    int
-	stdout   string
-}
-
-func newAliasTunnelServer(t *testing.T) *aliasTunnelServer {
-	t.Helper()
-	s := &aliasTunnelServer{stdout: "executed\n"}
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/ping":
-			s.mu.Lock()
-			s.pings++
-			s.mu.Unlock()
-			w.Write([]byte("pong"))
-		case "/api/exec":
-			var req client.ExecRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Errorf("decode direct exec request: %v", err)
-				return
-			}
-			s.mu.Lock()
-			s.direct = append(s.direct, req.Argv)
-			s.mu.Unlock()
-			writeTestExecEvent(t, w, client.ExecEvent{Type: "stdout", Data: s.stdout})
-			writeTestExecEvent(t, w, client.ExecEvent{Type: "exit"})
-		case "/api/tunnel/exec":
-			var req tunnel.ExecRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Errorf("decode tunnel exec request: %v", err)
-				return
-			}
-			s.mu.Lock()
-			s.tunnels = append(s.tunnels, req.Tunnel)
-			s.tunneled = append(s.tunneled, req.Argv)
-			s.mu.Unlock()
-			if len(req.Stdin) > 0 {
-				w.Header().Set("X-Exec-Stdin", strconv.Itoa(len(req.Stdin)))
-			}
-			writeTestExecEvent(t, w, client.ExecEvent{Type: "stdout", Data: s.stdout})
-			writeTestExecEvent(t, w, client.ExecEvent{Type: "exit"})
-		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(s.Server.Close)
-	return s
-}
-
-func (s *aliasTunnelServer) snapshot() (direct, tunneled [][]string, tunnels []string, pings int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([][]string(nil), s.direct...), append([][]string(nil), s.tunneled...), append([]string(nil), s.tunnels...), s.pings
-}
-
-// seedTunnelAliases gives a subtest its own HOME and one fake server carrying two
-// aliases: "work" records tunnel work.dev, "plain" records none. The server's
-// token is saved, so neither alias warns.
-func seedTunnelAliases(t *testing.T) (*aliasTunnelServer, string) {
-	t.Helper()
-	aliasTestEnv(t)
-	srv := newAliasTunnelServer(t)
-	if res := runAliasCLIStdin(t, "tok\n", "config", "set", "--server", srv.URL, "--token-stdin"); res.err != nil {
-		t.Fatalf("config set token error = %v (stderr=%s)", res.err, res.stderr)
-	}
-	if res := runAliasCLI(t, "alias", "add", "work", "--server", srv.URL, "--tunnel", "work.dev"); res.err != nil {
-		t.Fatalf("alias add work error = %v (stderr=%s)", res.err, res.stderr)
-	}
-	if res := runAliasCLI(t, "alias", "add", "plain", "--server", srv.URL); res.err != nil {
-		t.Fatalf("alias add plain error = %v (stderr=%s)", res.err, res.stderr)
-	}
-	return srv, srv.URL
-}
 
 func storeEntry(t *testing.T, home, name string) *aliasEntry {
 	t.Helper()
@@ -323,11 +235,11 @@ func TestAliasUpdateServerKeepsTunnel(t *testing.T) {
 }
 
 // TestAliasTunnelResolution drives the CLI's effective-tunnel rule through the
-// commands that use one: --tunnel wins, the alias's recorded tunnel applies when
-// --tunnel is absent, and the two must name the same peer.
+// transport: an alias that records a tunnel makes the client dial the peer's
+// own server, and no command carries a tunnel branch of its own.
 func TestAliasTunnelResolution(t *testing.T) {
 	t.Run("alias records the tunnel", func(t *testing.T) {
-		srv, _ := seedTunnelAliases(t)
+		world, _ := seedTunnelAliases(t)
 		res := runAliasCLI(t, "--alias", "work", "exec", "echo", "hi")
 		if res.err != nil {
 			t.Fatalf("exec through the alias error = %v (stderr=%s)", res.err, res.stderr)
@@ -335,76 +247,79 @@ func TestAliasTunnelResolution(t *testing.T) {
 		if res.stdout != "executed\n" {
 			t.Fatalf("stdout = %q", res.stdout)
 		}
-		direct, tunneled, tunnels, _ := srv.snapshot()
-		if len(direct) != 0 {
-			t.Fatalf("the direct exec endpoint was called: %v", direct)
+		ownerExecs, podExecs, _ := world.snapshot()
+		if len(ownerExecs) != 0 {
+			t.Fatalf("the alias server's own /api/exec was called: %+v", ownerExecs)
 		}
-		if len(tunneled) != 1 || strings.Join(tunneled[0], " ") != "echo hi" {
-			t.Fatalf("tunneled argvs = %v", tunneled)
+		if len(podExecs) != 1 || strings.Join(podExecs[0].Argv, " ") != "echo hi" {
+			t.Fatalf("pod execs = %+v", podExecs)
 		}
-		if len(tunnels) != 1 || tunnels[0] != "work.dev" {
-			t.Fatalf("tunnels = %v, want [work.dev]", tunnels)
+		if world.dialCount() == 0 {
+			t.Fatal("no tunnel dial was opened")
+		}
+		if world.legacyCount() != 0 {
+			t.Fatalf("the legacy /api/tunnel/exec route was called %d times", world.legacyCount())
 		}
 	})
 
 	t.Run("the same name on both is allowed", func(t *testing.T) {
-		srv, _ := seedTunnelAliases(t)
+		world, _ := seedTunnelAliases(t)
 		res := runAliasCLI(t, "--alias", "work", "--tunnel", "work.dev", "exec", "echo", "hi")
 		if res.err != nil {
 			t.Fatalf("exec error = %v (stderr=%s)", res.err, res.stderr)
 		}
-		_, tunneled, tunnels, _ := srv.snapshot()
-		if len(tunneled) != 1 || tunnels[0] != "work.dev" {
-			t.Fatalf("tunnels = %v tunneled = %v", tunnels, tunneled)
+		_, podExecs, _ := world.snapshot()
+		if len(podExecs) != 1 {
+			t.Fatalf("pod execs = %+v", podExecs)
 		}
 	})
 
 	t.Run("two different names are refused", func(t *testing.T) {
-		srv, _ := seedTunnelAliases(t)
+		world, _ := seedTunnelAliases(t)
 		res := runAliasCLI(t, "--alias", "work", "--tunnel", "prod", "exec", "echo", "hi")
 		want := `--tunnel "prod" does not match tunnel "work.dev" recorded on alias "work" (omit --tunnel, or run 'remote-agent alias update work --tunnel prod')`
 		if res.err == nil || res.err.Error() != want {
 			t.Fatalf("err = %v, want %q", res.err, want)
 		}
-		direct, tunneled, _, _ := srv.snapshot()
-		if len(direct) != 0 || len(tunneled) != 0 {
-			t.Fatalf("a refused tunnel still reached the server: direct=%v tunneled=%v", direct, tunneled)
+		ownerExecs, podExecs, _ := world.snapshot()
+		if len(ownerExecs) != 0 || len(podExecs) != 0 || world.dialCount() != 0 {
+			t.Fatalf("a refused tunnel still reached a server: owner=%v pod=%v dials=%d", ownerExecs, podExecs, world.dialCount())
 		}
 	})
 
 	t.Run("explicit tunnel on an alias without one", func(t *testing.T) {
-		srv, _ := seedTunnelAliases(t)
+		world, _ := seedTunnelAliases(t)
 		res := runAliasCLI(t, "--alias", "plain", "--tunnel", "work.dev", "exec", "echo", "hi")
 		if res.err != nil {
 			t.Fatalf("exec error = %v (stderr=%s)", res.err, res.stderr)
 		}
-		direct, tunneled, tunnels, _ := srv.snapshot()
-		if len(direct) != 0 || len(tunneled) != 1 || tunnels[0] != "work.dev" {
-			t.Fatalf("direct=%v tunneled=%v tunnels=%v", direct, tunneled, tunnels)
+		ownerExecs, podExecs, _ := world.snapshot()
+		if len(ownerExecs) != 0 || len(podExecs) != 1 {
+			t.Fatalf("owner=%+v pod=%+v, want the pod only", ownerExecs, podExecs)
 		}
 	})
 
 	t.Run("alias without a tunnel stays direct", func(t *testing.T) {
-		srv, _ := seedTunnelAliases(t)
+		world, _ := seedTunnelAliases(t)
 		res := runAliasCLI(t, "--alias", "plain", "exec", "echo", "hi")
 		if res.err != nil {
 			t.Fatalf("exec error = %v (stderr=%s)", res.err, res.stderr)
 		}
-		direct, tunneled, _, _ := srv.snapshot()
-		if len(direct) != 1 || len(tunneled) != 0 {
-			t.Fatalf("direct=%v tunneled=%v", direct, tunneled)
+		ownerExecs, podExecs, _ := world.snapshot()
+		if len(ownerExecs) != 1 || len(podExecs) != 0 {
+			t.Fatalf("owner=%+v pod=%+v", ownerExecs, podExecs)
 		}
 	})
 
 	t.Run("commands without a tunnel ignore the alias record", func(t *testing.T) {
-		srv, _ := seedTunnelAliases(t)
+		world, _ := seedTunnelAliases(t)
 		res := runAliasCLI(t, "--alias", "work", "ping")
 		if res.err != nil {
 			t.Fatalf("ping error = %v (stderr=%s)", res.err, res.stderr)
 		}
-		_, tunneled, _, pings := srv.snapshot()
-		if pings != 1 || len(tunneled) != 0 {
-			t.Fatalf("pings = %d tunneled = %v, want a direct ping", pings, tunneled)
+		_, podExecs, _ := world.snapshot()
+		if world.pingCount() != 1 || len(podExecs) != 0 || world.dialCount() != 0 {
+			t.Fatalf("pings = %d podExecs = %v dials = %d, want a direct ping", world.pingCount(), podExecs, world.dialCount())
 		}
 	})
 
@@ -454,100 +369,51 @@ func TestResolveTunnelChoice(t *testing.T) {
 	}
 }
 
-// TestAliasTunnelInteractiveExec: a live session cannot cross a tunnel. An
-// alias's recorded tunnel yields to a direct session with a note; an explicit
-// --tunnel is still refused.
+// TestAliasTunnelInteractiveExec: an interactive exec is an ordinary server API
+// call (/api/exec/ws), so it crosses the tunnel like every other request. The
+// pty client the CLI builds addresses the peer's plain-HTTP server and dials
+// through the same transport.
 func TestAliasTunnelInteractiveExec(t *testing.T) {
-	var stderr bytes.Buffer
-	if err := applyInteractiveTunnel("work.dev", "work", &stderr); err != nil {
-		t.Fatalf("alias tunnel interactive error = %v", err)
+	world, _ := seedTunnelAliases(t)
+	cli := client.New(world.owner.URL, "tok")
+	if err := cli.UseTunnel("work.dev"); err != nil {
+		t.Fatalf("UseTunnel: %v", err)
 	}
-	requireContains(t, stderr.String(), `note: alias "work" records tunnel "work.dev"; an interactive session runs directly on the server`, "note")
-
-	stderr.Reset()
-	err := applyInteractiveTunnel("work.dev", "", &stderr)
-	if err == nil || !strings.Contains(err.Error(), "exec: --tunnel does not support interactive PTY sessions") {
-		t.Fatalf("explicit tunnel interactive err = %v", err)
+	pc := ptyClientFrom(cli)
+	if !strings.HasPrefix(pc.BaseURL, "http://") {
+		t.Fatalf("pty base = %q, want the peer's plain http base", pc.BaseURL)
 	}
-	if stderr.Len() != 0 {
-		t.Fatalf("an explicit refusal wrote a note: %q", stderr.String())
+	if pc.DialContext == nil {
+		t.Fatal("pty client has no DialContext: a pty session would bypass the tunnel")
 	}
 
-	if err := applyInteractiveTunnel("", "", &stderr); err != nil {
-		t.Fatalf("no tunnel error = %v", err)
+	code, err := ptyclient.RunExec(pc, ptyclient.ExecOptions{
+		Argv:         []string{"id"},
+		SkipTTYCheck: true,
+		Stdin:        strings.NewReader(""),
+		Stdout:       io.Discard,
+	})
+	if err != nil {
+		t.Fatalf("pty exec through the tunnel: %v", err)
 	}
-}
-
-// aliasPeerServer answers /api/tunnel/exec by running the gitp2p peer helper
-// in-process (the way a real tunnel peer would) and rejects every other path,
-// so a test can prove gitp2p went through the tunnel and nowhere else.
-type aliasPeerServer struct {
-	*httptest.Server
-
-	env gitp2pPeerEnv
-
-	mu    sync.Mutex
-	argvs [][]string
-	paths []string
-}
-
-func newAliasPeerServer(t *testing.T, env gitp2pPeerEnv) *aliasPeerServer {
-	t.Helper()
-	s := &aliasPeerServer{env: env}
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		s.paths = append(s.paths, r.URL.Path)
-		s.mu.Unlock()
-		if r.URL.Path != "/api/tunnel/exec" {
-			t.Errorf("unexpected request %s %s (gitp2p must go through the tunnel)", r.Method, r.URL.Path)
-			http.NotFound(w, r)
-			return
-		}
-		var req tunnel.ExecRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Errorf("decode tunnel exec request: %v", err)
-			return
-		}
-		s.mu.Lock()
-		s.argvs = append(s.argvs, req.Argv)
-		s.mu.Unlock()
-		if req.Tunnel != "work.dev" || len(req.Argv) < 3 || req.Argv[1] != gitp2pPeerCommand {
-			t.Errorf("tunnel exec came in wrong: tunnel=%q argv=%q", req.Tunnel, req.Argv)
-			http.Error(w, "unexpected tunnel request", http.StatusBadRequest)
-			return
-		}
-		var out, errOut bytes.Buffer
-		code := 0
-		if err := runGitP2PPeerWith(s.env, req.Argv[2:], bytes.NewReader(req.Stdin), &out, &errOut); err != nil {
-			fmt.Fprintln(&errOut, err.Error())
-			code = 1
-		}
-		if len(req.Stdin) > 0 {
-			w.Header().Set("X-Exec-Stdin", strconv.Itoa(len(req.Stdin)))
-		}
-		if out.Len() > 0 {
-			writeTestExecEvent(t, w, client.ExecEvent{Type: "stdout", Data: out.String()})
-		}
-		if errOut.Len() > 0 {
-			writeTestExecEvent(t, w, client.ExecEvent{Type: "stderr", Data: errOut.String()})
-		}
-		writeTestExecEvent(t, w, client.ExecEvent{Type: "exit", Code: code})
-	}))
-	t.Cleanup(s.Server.Close)
-	return s
+	if code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
+	wsExecs := world.wsExecs()
+	if len(wsExecs) != 1 || strings.Join(wsExecs[0], " ") != "id" {
+		t.Fatalf("pod ws execs = %v, want [[id]]", wsExecs)
+	}
+	if world.legacyCount() != 0 {
+		t.Fatalf("the legacy /api/tunnel/exec route was called %d times", world.legacyCount())
+	}
 }
 
 // TestAliasTunnelRoutesGitP2PThroughThePeer: an alias that records a tunnel
-// makes plain `gitp2p status` use it — the peer answers hello and facts, and no
-// direct /api/gitp2p request is made.
+// makes plain `gitp2p status` reach the peer's own gitp2p handler, carrying the
+// user the run serves.
 func TestAliasTunnelRoutesGitP2PThroughThePeer(t *testing.T) {
-	// aliasTestEnv narrows PATH to the fake remote-agent; gitp2p needs git, so
-	// the real PATH stays behind it (the fake still resolves first).
 	origPath := os.Getenv("PATH")
-	aliasTestEnv(t)
-	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+origPath)
-	t.Setenv("DEVNET_HOME", t.TempDir())
-	peerEnv, root := peerTestEnv(t)
+	root := t.TempDir()
 	remote := filepath.Join(root, "mirror", "demo")
 	if err := os.MkdirAll(remote, 0o755); err != nil {
 		t.Fatal(err)
@@ -569,13 +435,10 @@ func TestAliasTunnelRoutesGitP2PThroughThePeer(t *testing.T) {
 		t.Fatalf("clone local: %v\n%s", err, out)
 	}
 
-	srv := newAliasPeerServer(t, peerEnv)
-	if res := runAliasCLIStdin(t, "tok\n", "config", "set", "--server", srv.URL, "--token-stdin"); res.err != nil {
-		t.Fatalf("config set token error = %v (stderr=%s)", res.err, res.stderr)
-	}
-	if res := runAliasCLI(t, "alias", "add", "work", "--server", srv.URL, "--tunnel", "work.dev"); res.err != nil {
-		t.Fatalf("alias add error = %v (stderr=%s)", res.err, res.stderr)
-	}
+	world, _ := seedTunnelAliasesWith(t, root)
+	t.Setenv("DEVNET_HOME", t.TempDir())
+	// aliasTestEnv narrowed PATH to the fake remote-agent; gitp2p needs git.
+	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+origPath)
 
 	res := runAliasCLI(t, "--alias", "work", "gitp2p", "--local", local, "--remote", remote, "status")
 	if res.err != nil {
@@ -584,19 +447,120 @@ func TestAliasTunnelRoutesGitP2PThroughThePeer(t *testing.T) {
 	requireContains(t, res.stdout, "tunnel   work.dev", "status stdout")
 	requireContains(t, res.stdout, "remote   "+head[:9], "status stdout")
 
-	srv.mu.Lock()
-	defer srv.mu.Unlock()
-	for _, p := range srv.paths {
-		if !strings.HasPrefix(p, "/api/tunnel/") {
-			t.Fatalf("gitp2p talked to %s instead of the tunnel", p)
+	_, _, podPaths := world.snapshot()
+	var facts int
+	for _, p := range podPaths {
+		if !strings.HasPrefix(p, "/api/gitp2p/") {
+			t.Fatalf("gitp2p talked to %s on the pod, want /api/gitp2p/", p)
+		}
+		if strings.HasSuffix(p, "/facts") {
+			facts++
 		}
 	}
-	var ops []string
-	for _, argv := range srv.argvs {
-		ops = append(ops, argv[2])
+	if facts == 0 {
+		t.Fatalf("no facts request reached the pod: %v", podPaths)
 	}
-	if strings.Join(ops, ",") != "hello,request" {
-		t.Fatalf("peer operations = %v, want hello then a facts request", ops)
+	if world.legacyCount() != 0 {
+		t.Fatalf("the legacy /api/tunnel/exec route was called %d times", world.legacyCount())
+	}
+}
+
+// TestExecTunnelSendsTmpCredentials: a tunneled exec is a normal /api/exec call,
+// so the credentials and the user travel with it instead of being refused.
+func TestExecTunnelSendsTmpCredentials(t *testing.T) {
+	dir := t.TempDir()
+	cred := filepath.Join(dir, "token.txt")
+	if err := os.WriteFile(cred, []byte("secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	world, _ := seedTunnelAliases(t)
+	res := runAliasCLI(t, "--alias", "work", "exec", "--with-tmp-credential", cred+":~/.token", "hostname")
+	if res.err != nil {
+		t.Fatalf("exec error = %v (stderr=%s)", res.err, res.stderr)
+	}
+	_, podExecs, _ := world.snapshot()
+	if len(podExecs) != 1 {
+		t.Fatalf("pod execs = %+v", podExecs)
+	}
+	if len(podExecs[0].TmpCredentials) != 1 || podExecs[0].TmpCredentials[0].Path != "~/.token" {
+		t.Fatalf("tmp credentials = %+v", podExecs[0].TmpCredentials)
+	}
+}
+
+// TestExecTunnelHelpCoversTheTransport: the help describes the transport, not
+// the old limitations of an argv-only tunnel.
+func TestExecTunnelHelpCoversTheTransport(t *testing.T) {
+	for _, want := range []string{
+		"--tunnel NAME",
+		"an --alias may record a",
+		"--with-tmp-credential and",
+		"interactive session all work",
+	} {
+		if !strings.Contains(execHelp, want) {
+			t.Errorf("exec help missing %q", want)
+		}
+	}
+	if strings.Contains(execHelp, "is not supported") {
+		t.Error("exec help still describes the argv-only tunnel restrictions")
+	}
+}
+
+// TestGitP2PFetchThroughTunnelReachesThePeer: git fetch is a subprocess that
+// cannot use the client's dialer, so the CLI hands it a loopback proxy that
+// forwards each request through the client. The commit arrives from the peer's
+// server, not from the alias's.
+func TestGitP2PFetchThroughTunnelReachesThePeer(t *testing.T) {
+	origPath := os.Getenv("PATH")
+	root := t.TempDir()
+	remote := filepath.Join(root, "mirror", "demo")
+	if err := os.MkdirAll(remote, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmdRunGit(t, remote, "init", "-q", ".")
+	cmdRunGit(t, remote, "config", "user.email", "t@example.com")
+	cmdRunGit(t, remote, "config", "user.name", "t")
+	writeFile(t, remote, "a.txt", "a\n")
+	cmdRunGit(t, remote, "add", "-A")
+	cmdRunGit(t, remote, "commit", "-q", "-m", "init")
+
+	local := filepath.Join(t.TempDir(), "local")
+	if out, err := exec.Command("git", "clone", "-q", remote, local).CombinedOutput(); err != nil {
+		t.Fatalf("clone local: %v\n%s", err, out)
+	}
+	// A commit the local clone has never seen: only a real fetch brings it in.
+	writeFile(t, remote, "b.txt", "b\n")
+	cmdRunGit(t, remote, "add", "-A")
+	cmdRunGit(t, remote, "commit", "-q", "-m", "second")
+	out, err := exec.Command("git", "-C", remote, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.TrimSpace(string(out))
+
+	world, _ := seedTunnelAliasesWith(t, root)
+	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+origPath)
+
+	cli := client.New(world.owner.URL, "tok")
+	if err := cli.UseTunnel("work.dev"); err != nil {
+		t.Fatalf("UseTunnel: %v", err)
+	}
+	ep := newGitP2PEndpoint(cli)
+	if err := (&endpointFetcher{ep: ep, quiet: true}).Fetch(context.Background(), remote, sha, local); err != nil {
+		t.Fatalf("fetch through tunnel: %v", err)
+	}
+	typ, err := exec.Command("git", "-C", local, "cat-file", "-t", sha).Output()
+	if err != nil || strings.TrimSpace(string(typ)) != "commit" {
+		t.Fatalf("fetched commit type = %q err = %v, want a commit in the local store", typ, err)
+	}
+	_, _, podPaths := world.snapshot()
+	sawUploadPack := false
+	for _, p := range podPaths {
+		if strings.Contains(p, "git-upload-pack") || strings.Contains(p, "info/refs") {
+			sawUploadPack = true
+		}
+	}
+	if !sawUploadPack {
+		t.Fatalf("the pod saw no git smart-HTTP request: %v", podPaths)
 	}
 }
 

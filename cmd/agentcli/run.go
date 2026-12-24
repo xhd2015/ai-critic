@@ -124,12 +124,9 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("--tunnel is only supported for the exec and gitp2p commands (got %q)", cmd)
 	}
 	// The tunnel this invocation routes through: --tunnel names it directly, or
-	// an --alias may have recorded one. Only the commands that support a tunnel
-	// look; the rest keep talking to their server directly.
-	//
-	// Stage 2 of docs/arch/opaque-transport-layer.md moves the choice into the
-	// client: every command resolves its tunnel here and resolveClient routes it
-	// with cli.UseTunnel, so no command carries a tunnel branch of its own.
+	// an --alias may have recorded one. exec and gitp2p resolve it here; the
+	// rest keep talking to their server directly until every command resolves
+	// one (stage 3 of docs/arch/opaque-transport-layer.md).
 	var choice tunnelChoice
 	if cmd == "exec" || cmd == "gitp2p" {
 		var terr error
@@ -140,7 +137,19 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	}
 
 	resolve := func() (*client.Client, error) {
-		return resolveClient(server, port, token, tokenSpecified, aliasName)
+		cli, err := resolveClient(server, port, token, tokenSpecified, aliasName)
+		if err != nil {
+			return nil, err
+		}
+		// A tunnel is a transport, not a command feature: the client reaches the
+		// peer's own server instead of the host named by the alias, and every
+		// command above this line is unchanged.
+		if choice.name != "" {
+			if err := cli.UseTunnel(choice.name); err != nil {
+				return nil, err
+			}
+		}
+		return cli, nil
 	}
 
 	switch cmd {
@@ -192,7 +201,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	case "local":
 		return runLocal(rest)
 	case "exec":
-		return runExec(resolve, rest, execInherited{User: execUser, Credentials: execCreds, Dir: execDir, Tunnel: choice.name, TunnelAlias: choice.alias})
+		return runExec(resolve, rest, execInherited{User: execUser, Credentials: execCreds, Dir: execDir})
 	case "request":
 		return runRequest(resolve, rest)
 	case "bash":
