@@ -33,7 +33,7 @@ func (c *Client) DialTCP(ctx context.Context, target string) (*websocket.Conn, e
 	if c.Token != "" {
 		hdr.Set("Authorization", "Bearer "+c.Token)
 	}
-	dialer := *websocket.DefaultDialer
+	dialer := *c.WSDialer()
 	dialer.HandshakeTimeout = 10 * time.Second
 	conn, resp, err := dialer.DialContext(ctx, wsURL, hdr)
 	if err != nil {
@@ -51,25 +51,14 @@ func (c *Client) DialTCP(ctx context.Context, target string) (*websocket.Conn, e
 // TCPForwardURL renders the tunnel endpoint for target on the configured server,
 // http(s) becoming ws(s). A dry run prints it to show where the tunnel goes.
 func (c *Client) TCPForwardURL(target string) (string, error) {
-	base := strings.TrimRight(c.Server, "/")
-	if base == "" {
-		return "", fmt.Errorf("server URL is empty")
+	raw, err := c.wsEndpointURL("/api/remote-agent/tcp")
+	if err != nil {
+		return "", err
 	}
-	u, err := url.Parse(base)
+	u, err := url.Parse(raw)
 	if err != nil {
 		return "", fmt.Errorf("parse server URL: %w", err)
 	}
-	switch u.Scheme {
-	case "https":
-		u.Scheme = "wss"
-	case "http":
-		u.Scheme = "ws"
-	case "ws", "wss":
-		// ok
-	default:
-		return "", fmt.Errorf("unsupported server scheme %q", u.Scheme)
-	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/api/remote-agent/tcp"
 	q := url.Values{}
 	q.Set("target", target)
 	u.RawQuery = q.Encode()

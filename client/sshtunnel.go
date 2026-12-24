@@ -108,7 +108,7 @@ func (c *Client) SSHTunnelDial(sessionID string) (net.Conn, error) {
 		hdr.Set("Authorization", "Bearer "+c.Token)
 	}
 
-	dialer := *websocket.DefaultDialer
+	dialer := *c.WSDialer()
 	dialer.HandshakeTimeout = 10 * time.Second
 	conn, resp, err := dialer.Dial(wsURL, hdr)
 	if err != nil {
@@ -131,33 +131,7 @@ func (c *Client) SSHTunnelDialFunc(sessionID string) func() (net.Conn, error) {
 }
 
 func (c *Client) sshTunnelWSURL(sessionID string) (string, error) {
-	base := c.Server
-	if base == "" {
-		return "", fmt.Errorf("server URL is empty")
-	}
-	u, err := url.Parse(base)
-	if err != nil {
-		return "", fmt.Errorf("parse server URL: %w", err)
-	}
-	switch u.Scheme {
-	case "http":
-		u.Scheme = "ws"
-	case "https":
-		u.Scheme = "wss"
-	case "ws", "wss":
-		// already ws
-	default:
-		return "", fmt.Errorf("unsupported server scheme %q", u.Scheme)
-	}
-	// Match NewRequest localhost → 127.0.0.1 rewrite for WS too.
-	if u.Hostname() == "localhost" {
-		host := u.Host
-		u.Host = strings.Replace(host, "localhost", "127.0.0.1", 1)
-	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/api/remote-agent/ssh/sessions/" + url.PathEscape(sessionID) + "/tunnel"
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String(), nil
+	return c.wsEndpointURL("/api/remote-agent/ssh/sessions/" + url.PathEscape(sessionID) + "/tunnel")
 }
 
 // wsNetConn adapts a gorilla WebSocket to net.Conn using binary frames.

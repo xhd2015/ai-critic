@@ -126,6 +126,10 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	// The tunnel this invocation routes through: --tunnel names it directly, or
 	// an --alias may have recorded one. Only the commands that support a tunnel
 	// look; the rest keep talking to their server directly.
+	//
+	// Stage 2 of docs/arch/opaque-transport-layer.md moves the choice into the
+	// client: every command resolves its tunnel here and resolveClient routes it
+	// with cli.UseTunnel, so no command carries a tunnel branch of its own.
 	var choice tunnelChoice
 	if cmd == "exec" || cmd == "gitp2p" {
 		var terr error

@@ -68,7 +68,7 @@ func (c *Client) DialAgentRunAttach(sessionID string) (*websocket.Conn, error) {
 	if c.Token != "" {
 		hdr.Set("Authorization", "Bearer "+c.Token)
 	}
-	dialer := *websocket.DefaultDialer
+	dialer := *c.WSDialer()
 	dialer.HandshakeTimeout = 10 * time.Second
 	conn, resp, err := dialer.Dial(wsURL, hdr)
 	if err != nil {
@@ -503,26 +503,5 @@ func (c *Client) ResumeAgentRunSession(sessionID string, opts AgentRunResumeOpts
 }
 
 func (c *Client) agentRunAttachWSURL(sessionID string) (string, error) {
-	base := strings.TrimRight(c.Server, "/")
-	if base == "" {
-		return "", fmt.Errorf("server URL is empty")
-	}
-	u, err := url.Parse(base)
-	if err != nil {
-		return "", fmt.Errorf("parse server URL: %w", err)
-	}
-	switch u.Scheme {
-	case "https":
-		u.Scheme = "wss"
-	case "http":
-		u.Scheme = "ws"
-	case "ws", "wss":
-		// ok
-	default:
-		return "", fmt.Errorf("unsupported server scheme %q", u.Scheme)
-	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/api/agent-run/sessions/" + url.PathEscape(sessionID) + "/attach"
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String(), nil
+	return c.wsEndpointURL("/api/agent-run/sessions/" + url.PathEscape(sessionID) + "/attach")
 }

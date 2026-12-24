@@ -68,6 +68,7 @@ func RegisterAPIWithManager(mux *http.ServeMux, m *Manager) {
 	mux.HandleFunc("POST /api/tunnel/revoke", m.handleRevoke)
 	mux.HandleFunc("GET /api/tunnel/status", m.handleStatus)
 	mux.HandleFunc("POST /api/tunnel/exec", m.handleExec)
+	mux.HandleFunc("GET /api/tunnel/dial", m.handleDial)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

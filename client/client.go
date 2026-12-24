@@ -21,6 +21,13 @@ type Client struct {
 	Token string
 	// HTTPClient is the underlying *http.Client. If nil, http.DefaultClient is used.
 	HTTPClient *http.Client
+
+	// tunnel is the Tunnel Service peer UseTunnel routed this client through,
+	// "" when the client talks to Server directly. dialBase is the owner
+	// server a tunnel stream is opened on (Server before the request base was
+	// switched to the peer's plain-HTTP server).
+	tunnel   string
+	dialBase string
 }
 
 // New constructs a Client, trimming trailing slashes from server.
@@ -41,7 +48,7 @@ func (c *Client) httpClient() *http.Client {
 // NewRequest builds an http.Request against the configured server with the
 // Authorization header set when a token is configured.
 func (c *Client) NewRequest(method, path string, body io.Reader) (*http.Request, error) {
-	reqURL := c.Server + path
+	reqURL := c.requestBase() + path
 	if strings.Contains(reqURL, "://localhost") {
 		reqURL = strings.Replace(reqURL, "://localhost", "://127.0.0.1", 1)
 	}

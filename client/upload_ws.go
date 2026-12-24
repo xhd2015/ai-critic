@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -417,7 +416,7 @@ func (c *Client) dialUploadWS() (*websocket.Conn, error) {
 	if c.Token != "" {
 		hdr.Set("Authorization", "Bearer "+c.Token)
 	}
-	dialer := *websocket.DefaultDialer
+	dialer := *c.WSDialer()
 	dialer.HandshakeTimeout = 15 * time.Second
 	conn, resp, err := dialer.Dial(wsURL, hdr)
 	if err != nil {
@@ -440,30 +439,7 @@ func (c *Client) dialUploadWS() (*websocket.Conn, error) {
 }
 
 func (c *Client) uploadWSURL() (string, error) {
-	base := c.Server
-	if base == "" {
-		return "", fmt.Errorf("server URL is empty")
-	}
-	u, err := url.Parse(base)
-	if err != nil {
-		return "", fmt.Errorf("parse server URL: %w", err)
-	}
-	switch u.Scheme {
-	case "http":
-		u.Scheme = "ws"
-	case "https":
-		u.Scheme = "wss"
-	case "ws", "wss":
-	default:
-		return "", fmt.Errorf("unsupported server scheme %q", u.Scheme)
-	}
-	if u.Hostname() == "localhost" {
-		u.Host = strings.Replace(u.Host, "localhost", "127.0.0.1", 1)
-	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/api/files/upload/ws"
-	u.RawQuery = ""
-	u.Fragment = ""
-	return u.String(), nil
+	return c.wsEndpointURL("/api/files/upload/ws")
 }
 
 func writeWSJSON(conn *websocket.Conn, v any) error {

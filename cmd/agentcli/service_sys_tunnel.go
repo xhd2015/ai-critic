@@ -83,14 +83,22 @@ Options:
   -h, --help  Show this help message.
 `
 
-const serviceSysTunnelRegisterHelp = `Usage: remote-agent service --sys tunnel register --name NAME <url>
+const serviceSysTunnelRegisterHelp = `Usage: remote-agent service --sys tunnel register --name NAME <url> [options]
 
 Connect this machine as peer NAME using the signed register URL from the
 Tunnel Service owner (for example the macmini's ai-critic server).
 
 Options:
-  --name NAME  Peer name to register as (required).
-  -h, --help   Show this help message.
+  --name NAME                Peer name to register as (required).
+  --forward URL              Address a dialled stream connects to on this
+                             machine (default: http://127.0.0.1:23712, the
+                             ai-critic server this machine runs).
+  --forward-token-file PATH  Where the credential for that server is read from
+                             (default: $AI_CRITIC_HOME/server-credentials, else
+                             $HOME/.ai-critic/server-credentials). The peer
+                             attaches it to every forwarded request; the
+                             owner's token never reaches this host's server.
+  -h, --help                 Show this help message.
 `
 
 // runServiceSys dispatches `service --sys <subsystem> ...`.
@@ -288,9 +296,11 @@ func runTunnelRevoke(resolve func() (*client.Client, error), args []string) erro
 // WebSocket open, reconnects on network errors, and executes forwarded
 // commands locally.
 func runTunnelRegister(args []string) error {
-	var name string
+	var name, forwardTarget, forwardTokenFile string
 	args, err := flags.
 		String("--name", &name).
+		String("--forward", &forwardTarget).
+		String("--forward-token-file", &forwardTokenFile).
 		HelpFunc("-h,--help", func() { fmt.Print(serviceSysTunnelRegisterHelp) }).
 		HelpNoExit().
 		Parse(args)
@@ -321,6 +331,14 @@ func runTunnelRegister(args []string) error {
 	q.Set(tunnelauth.NameQuery, name)
 	u.RawQuery = q.Encode()
 	dialURL := u.String()
+
+	forward, err := newPeerForward(forwardTarget, forwardTokenFile)
+	if err != nil {
+		return err
+	}
+	if warn := forward.Warn(); warn != "" {
+		fmt.Fprintf(os.Stderr, "warning: %s; dialled streams will be refused until it is readable\n", warn)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -368,12 +386,12 @@ func runTunnelRegister(args []string) error {
 			defer wmu.Unlock()
 			return conn.WriteJSON(f)
 		}
-		_ = writeFrame(tunnel.Frame{Type: tunnel.FrameHello, Name: name, Host: hostname, Version: versionString()})
+		_ = writeFrame(tunnel.Frame{Type: tunnel.FrameHello, Name: name, Host: hostname, Version: versionString(), Caps: []string{tunnel.CapDial}})
 
 		fmt.Printf("connected  %s → %s\n", name, displayURL.String())
 		fmt.Println("waiting for commands; Ctrl-C to disconnect")
 
-		readErr := serveTunnelPeer(ctx, conn, writeFrame)
+		readErr := serveTunnelPeer(ctx, conn, writeFrame, forward)
 		_ = conn.Close()
 		if ctx.Err() != nil {
 			fmt.Println("disconnected")
@@ -451,22 +469,31 @@ func sleepTunnelBackoff(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// serveTunnelPeer reads exec frames until the connection drops or ctx ends.
-func serveTunnelPeer(ctx context.Context, conn *websocket.Conn, writeFrame func(tunnel.Frame) error) error {
+// serveTunnelPeer reads frames until the connection drops or ctx ends: `exec`
+// runs a command, `dial` opens a byte stream to the forward target
+// (docs/arch/opaque-transport-layer.md), and the stream frames feed it.
+func serveTunnelPeer(ctx context.Context, conn *websocket.Conn, writeFrame func(tunnel.Frame) error, forward *peerForward) error {
 	go func() {
 		<-ctx.Done()
 		_ = conn.Close()
 	}()
+	streams := newPeerStreams()
+	defer streams.closeAll()
 	for {
 		var f tunnel.Frame
 		if err := conn.ReadJSON(&f); err != nil {
 			return err
 		}
-		if f.Type != tunnel.FrameExec {
-			continue
+		switch f.Type {
+		case tunnel.FrameExec:
+			frame := f
+			go runPeerExec(ctx, frame, writeFrame)
+		case tunnel.FrameDial:
+			frame := f
+			go runPeerDial(ctx, frame, writeFrame, forward, streams)
+		case tunnel.FrameData, tunnel.FrameEOF, tunnel.FrameReset:
+			streams.deliver(f)
 		}
-		frame := f
-		go runPeerExec(ctx, frame, writeFrame)
 	}
 }
 

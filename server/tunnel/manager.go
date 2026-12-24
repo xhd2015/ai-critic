@@ -48,9 +48,15 @@ type peer struct {
 	metaMu  sync.Mutex
 	host    string
 	version string
+	caps    []string
 
 	pendingMu sync.Mutex
 	pending   map[string]chan Frame
+
+	// streams are the dialled byte channels of the transport layer, keyed by
+	// the ID the frames carry.
+	streamsMu sync.Mutex
+	streams   map[string]*stream
 
 	closed   chan struct{}
 	closeOne sync.Once
@@ -64,7 +70,20 @@ func (p *peer) close() {
 			p.stopPing()
 		}
 		_ = p.conn.Close()
+		p.failStreams(errPeerClosed)
 	})
+}
+
+// hasCap reports whether the peer advertised cap in its hello.
+func (p *peer) hasCap(cap string) bool {
+	p.metaMu.Lock()
+	defer p.metaMu.Unlock()
+	for _, c := range p.caps {
+		if c == cap {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *peer) writeJSON(f Frame) error {
@@ -187,6 +206,7 @@ func (m *Manager) Peers() []PeerStatus {
 	for _, p := range m.peers {
 		p.metaMu.Lock()
 		host, version := p.host, p.version
+		caps := append([]string(nil), p.caps...)
 		p.metaMu.Unlock()
 		out = append(out, PeerStatus{
 			Name:        p.name,
@@ -195,6 +215,7 @@ func (m *Manager) Peers() []PeerStatus {
 			Connected:   true,
 			Host:        host,
 			Version:     version,
+			Caps:        caps,
 			RemoteAddr:  p.remoteAddr,
 		})
 	}
@@ -215,6 +236,7 @@ func (m *Manager) addPeer(name string, conn *websocket.Conn, remoteAddr string) 
 		connectedAt: time.Now(),
 		remoteAddr:  remoteAddr,
 		pending:     make(map[string]chan Frame),
+		streams:     make(map[string]*stream),
 		closed:      make(chan struct{}),
 	}
 	m.peers[name] = p
@@ -244,9 +266,12 @@ func (p *peer) readLoop(m *Manager) {
 			p.metaMu.Lock()
 			p.host = f.Host
 			p.version = f.Version
+			p.caps = append([]string(nil), f.Caps...)
 			p.metaMu.Unlock()
 		case FrameStdout, FrameStderr, FrameExit, FrameError:
 			p.deliver(f)
+		case FrameDialOK, FrameDialErr, FrameData, FrameEOF, FrameReset:
+			p.deliverStream(f)
 		default:
 			// unknown frame: ignore for forward compatibility
 		}
