@@ -30,6 +30,7 @@ var skillRoot string
 //go:embed alias
 //go:embed exec
 //go:embed upload
+//go:embed download
 //go:embed edit
 //go:embed service
 //go:embed cron

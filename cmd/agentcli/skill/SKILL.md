@@ -25,8 +25,8 @@ remote-agent skill --list
 
 ## When to use
 
-- `remote-agent` exec / upload / service / cron / git / server / request
-- Long-lived remote processes; scheduled **remote** shell; Mac→remote files
+- `remote-agent` exec / upload / download / service / cron / git / server / request
+- Long-lived remote processes; scheduled **remote** shell; Mac→remote files (`upload`) and remote→local files (`download`)
 - Another server than the default → its alias wrapper (`xdev-agent exec …`)
 - Edit here, run lint / build / test on the remote → topic **`gitp2p`** (mirror the checkout first)
 - Go module cache via GOPROXY (`go` topic), not a mounted network FS
@@ -61,6 +61,7 @@ remote-agent skill --list
 | `alias` | Named wrappers (`xdev-agent`) for other servers + `--alias` targeting |
 | `exec` | Verbatim remote shell |
 | `upload` | Files: gzip + resume · dirs: tar.xz pack→merge, `--no-override` |
+| `download` | Remote→local files and directory mirrors (`--dry-run`) |
 | `edit` | Remote file → local editor → md5-guarded write-back; conflicts keep the staged copy |
 | `service` | Lifecycle + **`service upgrade`** |
 | `install` | Cross-build a local Go CLI onto the remote PATH |
@@ -87,6 +88,7 @@ remote-agent skill --list
 | Another server (alias) | → topic **`alias`** (`<name>-agent`; `--alias NAME`) |
 | One-shot shell | → **`exec`** |
 | Mac→remote files | → **`upload`** |
+| Remote→local files | → **`download`** |
 | Edit one remote file locally | → **`edit`** |
 | Long-lived / replace binary | → **`service`** |
 | Cross-build a CLI onto remote PATH | → **`install`** |

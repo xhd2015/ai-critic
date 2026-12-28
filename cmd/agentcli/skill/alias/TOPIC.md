@@ -18,12 +18,14 @@ xdev-agent ping
 remote-agent alias list
 remote-agent alias which xdev
 
-# an alias can also route exec/gitp2p through a Tunnel Service peer: no server
-# given means this machine's own server (http://localhost:23712)
+# an alias can also route every server command through a Tunnel Service peer:
+# no server given means this machine's own server (http://localhost:23712)
 remote-agent alias add devpod --tunnel work.dev
 devpod-agent config set --token-stdin      # token for the local server
 devpod-agent exec hostname                 # runs on the peer, not on this server
 devpod-agent gitp2p status                 # same /api/gitp2p calls, served by the peer
+devpod-agent upload ./bin /tmp/bin         # upload/download/qemu/... ride the same tunnel
+devpod-agent download /tmp/bin ./bin
 ```
 
 ## Commands
@@ -61,39 +63,41 @@ Wrappers only carry `--alias`, so:
 
 ## Tunnels (`--tunnel`)
 
-An alias may record a Tunnel Service peer. `exec` (non-interactive) and `gitp2p`
-then run on that peer instead of on the server; every other command ignores the
-record and talks to the server directly.
+An alias may record a Tunnel Service peer. Then **every command that talks to
+the server** runs on that peer instead of the server: `exec` (including
+interactive PTY), `gitp2p`, `upload`, `download`, `qemu`, `event-bus`, … The
+tunnel is a transport under the whole CLI, looked up on the alias's `server`.
 
 - **Where the peer is looked up** is the alias's `server`: `--tunnel work.dev`
   alone means *this machine's* server, `http://localhost:23712`, whose Tunnel
   Service the peer is registered on; `alias add web --server https://mac.example
   --tunnel work.dev` means that address's Tunnel Service.
 - **At use time** the recorded tunnel is the invocation's tunnel. An explicit
-  `--tunnel NAME` is accepted too (before the command, or gitp2p's own after the
-  action) and must name the same peer:
+  `--tunnel NAME` is accepted before any command (gitp2p also accepts its own
+  after the action) and must name the same peer:
 
   ```console
   $ remote-agent --alias devpod --tunnel prod exec hostname
   Error: --tunnel "prod" does not match tunnel "work.dev" recorded on alias "devpod" (omit --tunnel, or run 'remote-agent alias update devpod --tunnel prod')
   ```
 
+  `--no-tunnel` ignores the alias's recorded tunnel and talks to its server
+  directly; `--tunnel` and `--no-tunnel` together are an error.
 - **Plans change first**: `alias add`/`alias update --dry-run` print the server
   and tunnel they would record; neither command contacts a server, so a wrong
   peer or host shows up on first use, not at `alias add`.
-- **Interactive sessions**: a PTY cannot cross a tunnel, so `devpod-agent exec`
-  on a terminal prints `note: alias "devpod" records tunnel "work.dev"; an
-  interactive session runs directly on the server` and goes direct. An explicit
-  `--tunnel` on a terminal still fails (`exec: --tunnel does not support
-  interactive PTY sessions; pipe stdin instead`).
-- **`--user` works over a tunnel when the peer may act for that account**: a
-  peer registered as root serves every account (`--user modern-go`,
-  `--user codelens-dev`), handing each its own `~/…` target and file ownership,
-  so one peer per host is enough. A peer registered as an ordinary user serves
-  only that user, and a different `--user` is refused with the reason. See
-  `remote-agent gitp2p --help`.
-- A tunnel forwards argv and stdin only, so `exec --with-tmp-credential` is
-  refused rather than silently run without the file.
+- **Local-only and owner commands**: pure-local commands (`config`, `alias`,
+  `local`, `skill`, `sync`, `cloudflare-proxy`) reject `--tunnel`;
+  `service --sys tunnel sign|status|revoke` target the owner (the alias's
+  server) unless `--tunnel` is explicit.
+- **`--user`** is accepted on `exec`, `install` and `gitp2p`. A peer registered
+  as root serves every account (`--user modern-go`, `--user codelens-dev`),
+  handing each its own `~/…` target and file ownership; a peer registered as an
+  ordinary user serves only that user. `upload`/`download` run as the server's
+  account and have no `--user`.
+- **What crosses**: the tunnel carries HTTP, SSE and WebSocket bytes, so
+  interactive PTY `exec`, `--dir`, `--with-tmp-credential`, `upload`,
+  `download`, `qemu` and `event-bus` all work over it.
 
 ## Choosing the binary (agents)
 
