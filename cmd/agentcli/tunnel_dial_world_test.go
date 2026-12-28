@@ -3,6 +3,7 @@ package agentcli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -33,11 +34,13 @@ type tunnelDialWorld struct {
 
 	mu          sync.Mutex
 	ownerExecs  []client.ExecRequest
+	ownerPaths  []string
 	podExecs    []client.ExecRequest
 	podWSExecs  [][]string
 	podPaths    []string
 	podFactsReq [][]byte
 	pings       int
+	podPings    int
 	legacyExecs int
 	dials       int
 }
@@ -82,15 +85,53 @@ func newTunnelDialWorld(t *testing.T, gitRoot string) *tunnelDialWorld {
 		w.mu.Unlock()
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"exit","code":0}`))
 	})
+	podMux.HandleFunc("/ping", func(rw http.ResponseWriter, r *http.Request) {
+		w.mu.Lock()
+		w.podPings++
+		w.mu.Unlock()
+		_, _ = rw.Write([]byte("pong"))
+	})
+	// Minimal files API so download and upload (HTTP chunk fallback) can be
+	// driven through the tunnel: only the transport is under test.
+	podMux.HandleFunc("/api/files/check", func(rw http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Path string `json:"path"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.NewEncoder(rw).Encode(map[string]any{
+			"exists": true, "path": req.Path, "size": 5, "is_dir": false,
+		})
+	})
+	podMux.HandleFunc("/api/files/download", func(rw http.ResponseWriter, r *http.Request) {
+		_, _ = rw.Write([]byte("hello"))
+	})
+	podMux.HandleFunc("/api/files/upload/ws", func(rw http.ResponseWriter, r *http.Request) {
+		http.Error(rw, "no upload websocket on this server", http.StatusNotFound)
+	})
+	podMux.HandleFunc("/api/files/upload/init", func(rw http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(rw).Encode(map[string]any{"upload_id": "up-1", "received_chunks": []int{}})
+	})
+	podMux.HandleFunc("/api/files/upload/chunk", func(rw http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		rw.WriteHeader(http.StatusOK)
+	})
+	podMux.HandleFunc("/api/files/upload/complete", func(rw http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(rw).Encode(map[string]any{"status": "ok", "path": "/pod/uploaded.txt", "size": 5})
+	})
+	podMux.HandleFunc("/api/remote-agent/qemu/status/stream", func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(rw, "data: {\"type\":\"progress\",\"name\":\"qemu_alive\",\"status\":\"ok\",\"detail\":\"yes\"}\n\n")
+		fmt.Fprint(rw, "data: {\"type\":\"done\"}\n\n")
+	})
+	podMux.HandleFunc("/api/tunnel/status", func(rw http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(rw).Encode(map[string]any{})
+	})
 	if gitRoot != "" {
 		gitHandler := gitp2p.NewHTTPHandler(gitp2p.HTTPOptions{
 			Repos:     []string{gitRoot},
 			CacheRoot: filepath.Join(t.TempDir(), "cache"),
 		})
 		podMux.Handle("/api/gitp2p/", http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-			w.mu.Lock()
-			w.podPaths = append(w.podPaths, r.URL.Path)
-			w.mu.Unlock()
 			if strings.HasSuffix(r.URL.Path, "/facts") && r.Method == http.MethodPost {
 				body, _ := io.ReadAll(r.Body)
 				r.Body = io.NopCloser(bytes.NewReader(body))
@@ -101,7 +142,12 @@ func newTunnelDialWorld(t *testing.T, gitRoot string) *tunnelDialWorld {
 			gitHandler.ServeHTTP(rw, r)
 		}))
 	}
-	w.pod = httptest.NewServer(podMux)
+	w.pod = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w.mu.Lock()
+		w.podPaths = append(w.podPaths, r.URL.Path)
+		w.mu.Unlock()
+		podMux.ServeHTTP(rw, r)
+	}))
 	t.Cleanup(w.pod.Close)
 
 	// The owner: the alias's server, carrying the Tunnel Service.
@@ -131,7 +177,12 @@ func newTunnelDialWorld(t *testing.T, gitRoot string) *tunnelDialWorld {
 		w.mu.Unlock()
 		http.Error(rw, "legacy tunnel exec must not be used", http.StatusGone)
 	})
-	w.owner = httptest.NewServer(ownerMux)
+	w.owner = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w.mu.Lock()
+		w.ownerPaths = append(w.ownerPaths, r.URL.Path)
+		w.mu.Unlock()
+		ownerMux.ServeHTTP(rw, r)
+	}))
 	t.Cleanup(w.owner.Close)
 
 	// A fake peer: forwards every dialled stream to the pod.
@@ -249,6 +300,24 @@ func (w *tunnelDialWorld) pingCount() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.pings
+}
+
+func (w *tunnelDialWorld) podPingCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.podPings
+}
+
+func (w *tunnelDialWorld) ownerPathList() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]string(nil), w.ownerPaths...)
+}
+
+func (w *tunnelDialWorld) podPathList() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]string(nil), w.podPaths...)
 }
 
 func (w *tunnelDialWorld) wsExecs() [][]string {

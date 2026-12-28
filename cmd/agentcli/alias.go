@@ -32,7 +32,7 @@ Aliases are stored in ~/.ai-critic/remote-agent-aliases.json; wrappers live in
 ~/.local/bin and exec: remote-agent --alias <name> "$@"
 
 An alias may also record a Tunnel Service peer (alias add <name> --tunnel NAME):
-exec and gitp2p then go through that peer instead of running on the server. The
+the server commands then go through that peer instead of running on the server. The
 peer is looked up on the server the alias points at — this machine's own server
 when --server was left out, another address when it was given. The wrapper stays
 the same one-line forwarder, because the tunnel lives in the store, not in it.
@@ -61,7 +61,7 @@ Options:
   --server URL    Server base URL the wrapper targets (required unless --tunnel
                   is given; then it defaults to this machine's server,
                   http://localhost:23712)
-  --tunnel NAME   Tunnel Service peer to route 'exec' and 'gitp2p' through. The
+  --tunnel NAME   Tunnel Service peer to route the server commands through. The
                   peer is looked up on --server's Tunnel Service: this machine's
                   when --server is left out, another address when it is given.
                   The wrapper never carries the tunnel; the store does
@@ -93,7 +93,7 @@ Options:
   --server URL    New server base URL (for a tunneled alias: the address whose
                   Tunnel Service hosts the peer)
   --tunnel NAME   Record, or change, the Tunnel Service peer this alias routes
-                  'exec' and 'gitp2p' through
+                  the server commands through
   --no-tunnel     Drop the recorded tunnel
   --binary NAME   New wrapper file name (renames the wrapper file)
   --bin PATH      New remote-agent binary the wrapper execs

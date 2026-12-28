@@ -1,9 +1,11 @@
 # The opaque transport layer
 
-Status: **stage 2 of 3** — the wire (stage 1) and the first two commands on it:
-`exec` (non-interactive and PTY) and `gitp2p` now reach the peer's own server
-through the client's dial seam. Stage 3 moves every other command and makes
-`--tunnel` a transport selection for the whole CLI.
+Status: **stages 1–2 done; stage 3 split in two** — the wire (stage 1) and the
+first two commands on it: `exec` (non-interactive and PTY) and `gitp2p` reach
+the peer's own server through the client's dial seam. Stage 3a wired every
+command that goes through `resolve()` and made `--tunnel` / `--no-tunnel` a
+transport selection for the whole CLI; stage 3b covers the commands with their
+own transport (`event-bus listen`) and browser-facing URLs, plus the guard test.
 
 ## 1. The rule
 
@@ -20,7 +22,7 @@ WebSocket) client of the server — not because someone remembered to add a
 Everything below follows from that one rule; where a rule and a shortcut
 disagree, the rule wins.
 
-## 2. Where the tunnel stands today
+## 2. Where the tunnel stood before the transport layer
 
 `server/tunnel` carries one thing: `exec`. The peer WebSocket has six frame
 types (`hello`, `exec`, `stdout`, `stderr`, `exit`, `error`), `stdin` is a single
@@ -31,9 +33,8 @@ HTTP.
 
 On the CLI side that makes the tunnel a property of two commands:
 
-- `--tunnel` is accepted for `exec` and `gitp2p` only
-  (`cmd/agentcli/run.go`, "`--tunnel` is only supported for the exec and gitp2p
-  commands"); the alias help says the same ("route 'exec' and 'gitp2p' through").
+- `--tunnel` was accepted for `exec` and `gitp2p` only; the error and the alias
+  help said so ("route 'exec' and 'gitp2p' through").
 - `resolveTunnelChoice` runs only for those two commands. Every other command
   keeps talking to the alias's **Server** and never learns a tunnel was
   recorded: `cmd/agentcli/run.go` says so in a comment ("the rest keep talking
@@ -51,9 +52,10 @@ architecture is what made "the right thing" invisible.
 
 Since stage 2 that split is gone for `exec` and `gitp2p`: both resolve their
 tunnel in `cmd/agentcli/run.go` and hand it to `client.UseTunnel`, so
-`--tunnel`, the alias record and interactivity need no special case. The
-commands that do not resolve a tunnel yet (`upload`, `port`, `bash`, …) keep
-talking to the alias's Server until stage 3.
+`--tunnel`, the alias record and interactivity need no special case. Stage 3a
+applied the same resolution to every command that goes through `resolve()`
+(`download`, `upload`, `qemu`, `ping`, `bash`, …); only commands with their own
+transport (`event-bus listen`) and browser-facing URLs remain for stage 3b.
 
 ## 3. The target model
 
@@ -180,8 +182,8 @@ branch:
    transport (`startGitHTTPProxy`). `client`'s own WebSocket dial sites
    (`upload_ws.go`, `agent_run.go`, `sshtunnel.go`, `tcpforward.go`) build
    their URL with `wsEndpointURL` and dial with `WSDialer`. The CLI's event-bus
-   dialer takes the same `DialContext` when stage 3 makes the tunnel choice
-   reach every command.
+   listener is the one remaining own-dialer server command; stage 3b wires it
+   to the same `DialContext`.
 2. **URLs printed for a browser.** A link a command prints (e.g. a session URL)
    is built from the alias's server, so it points at the owner, not the peer.
    A command that needs a browser-reachable URL for a peer resource still needs
@@ -207,9 +209,15 @@ branch:
   owner still serves `POST /api/tunnel/exec`. A new CLI against an old peer
   fails with `peer does not support the transport layer` — it never falls back
   to the host. Stage 3 deletes the exec-era handlers and `client.TunnelExec*`.
-- Stage 3 switches the remaining commands and makes `--tunnel` a transport
-  selection for the whole CLI (`--no-tunnel` opts out), with a guard test that
-  no command constructs its own HTTP or WebSocket client.
+- Stage 3a (done) resolves the tunnel choice for every command that talks to
+  the server (`commandTunnelMode` in `cmd/agentcli/run.go`), accepts `--tunnel`
+  for them, and adds `--no-tunnel` to opt out of the alias's recorded tunnel.
+  Pure-local commands still reject `--tunnel`; the Tunnel Service admin
+  commands (`service --sys tunnel sign|status|revoke`) target the owner unless
+  `--tunnel` is explicit.
+- Stage 3b switches `event-bus listen` to the client's dial seam, gives
+  browser-facing URLs a peer-reachable form, and adds a guard test that no
+  command constructs its own HTTP or WebSocket client.
 
 ## 8. Rejected alternatives
 
@@ -228,8 +236,9 @@ branch:
 
 ## 9. Open items
 
-- Stage 3 leftovers: the exec-era frames, `/api/tunnel/exec` and
-  `client.TunnelExec*`; the CLI event-bus dialer; the guard test.
+- Stage 3b leftovers: the exec-era frames, `/api/tunnel/exec` and
+  `client.TunnelExec*`; the CLI event-bus dialer; browser-facing URLs; the
+  guard test.
 - Connection reuse: `http.Transport` pools connections, and each pooled
   connection is one tunnel stream. Under a tunnel the pool is per client
   instance, which is unchanged from today's direct behaviour; idle streams are

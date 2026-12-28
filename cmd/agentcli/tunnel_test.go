@@ -17,7 +17,9 @@ func TestTunnelFlagConflicts(t *testing.T) {
 		// alias + --tunnel cases.
 		{"server", []string{"--tunnel", "work.dev", "--server", "https://x.example", "exec", "hostname"}, "--tunnel and --server cannot be used together"},
 		{"token", []string{"--tunnel", "work.dev", "--token", "tok", "exec", "hostname"}, "--tunnel and --token cannot be used together"},
-		{"non-exec", []string{"--tunnel", "work.dev", "ping"}, "--tunnel is only supported for the exec and gitp2p commands"},
+		{"local-only", []string{"--tunnel", "work.dev", "local"}, `--tunnel is only supported for commands that talk to the server (got "local")`},
+		{"unwired", []string{"--tunnel", "work.dev", "event-bus", "listen"}, "--tunnel is not supported for the event-bus command yet"},
+		{"tunnel and no-tunnel", []string{"--tunnel", "work.dev", "--no-tunnel", "ping"}, "--tunnel and --no-tunnel cannot be used together"},
 	}
 	for _, tc := range cases {
 		var out, errOut bytes.Buffer

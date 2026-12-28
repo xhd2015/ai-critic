@@ -49,6 +49,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	var token string
 	var aliasName string
 	var tunnelName string
+	var noTunnel bool
 	var port int
 	var execUser string
 	var execCreds []string
@@ -60,6 +61,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 		String("--server", &server).
 		String("--token", &token).
 		String("--tunnel", &tunnelName).
+		Bool("--no-tunnel", &noTunnel).
 		String("--user", &execUser).
 		StringSlice("--with-tmp-credential", &execCreds).
 		String("--dir", &execDir).
@@ -94,6 +96,9 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	if err := validateTunnelFlagConflicts(tunnelName, server, tokenSpecified); err != nil {
 		return err
 	}
+	if tunnelName != "" && noTunnel {
+		return fmt.Errorf("--tunnel and --no-tunnel cannot be used together")
+	}
 	activeAliasName = aliasName
 
 	if showSkill {
@@ -120,15 +125,21 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	if cmd != "exec" && (len(execCreds) > 0 || execDir != "") {
 		return fmt.Errorf("--dir and --with-tmp-credential are only supported for exec (got %q)", cmd)
 	}
-	if tunnelName != "" && cmd != "exec" && cmd != "gitp2p" {
-		return fmt.Errorf("--tunnel is only supported for the exec and gitp2p commands (got %q)", cmd)
-	}
+
 	// The tunnel this invocation routes through: --tunnel names it directly, or
-	// an --alias may have recorded one. exec and gitp2p resolve it here; the
-	// rest keep talking to their server directly until every command resolves
-	// one (stage 3 of docs/arch/opaque-transport-layer.md).
+	// an --alias may have recorded one (docs/arch/opaque-transport-layer.md).
+	// Every command that talks to the server resolves one here; --no-tunnel
+	// opts out of the alias's record, and commands that do not talk to the
+	// server (or target the Tunnel Service owner itself) keep their own target.
+	mode := commandTunnelMode(cmd, rest)
+	if mode == tunnelModeNone && tunnelName != "" {
+		return fmt.Errorf("--tunnel is only supported for commands that talk to the server (got %q)", cmd)
+	}
+	if mode == tunnelModeUnwired && tunnelName != "" {
+		return fmt.Errorf("--tunnel is not supported for the %s command yet", cmd)
+	}
 	var choice tunnelChoice
-	if cmd == "exec" || cmd == "gitp2p" {
+	if (mode == tunnelModeServer && !noTunnel) || (mode == tunnelModeOwner && tunnelName != "") {
 		var terr error
 		choice, terr = resolveTunnelChoice(tunnelName, aliasName)
 		if terr != nil {
@@ -279,6 +290,55 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	default:
 		return fmt.Errorf("unknown command: %s", cmd)
 	}
+}
+
+// tunnelMode says how an invocation picks its tunnel.
+type tunnelMode int
+
+const (
+	// tunnelModeServer: --tunnel or the alias's recorded tunnel applies, and
+	// --no-tunnel ignores the alias's record.
+	tunnelModeServer tunnelMode = iota
+	// tunnelModeOwner: the command manages the Tunnel Service owner itself, so
+	// the alias's recorded tunnel does not apply; only an explicit --tunnel
+	// routes it through the peer.
+	tunnelModeOwner
+	// tunnelModeNone: the command does not talk to a server; --tunnel is an
+	// error.
+	tunnelModeNone
+	// tunnelModeUnwired: the command carries its own transport and is not
+	// wired yet; an explicit --tunnel is an error until then.
+	tunnelModeUnwired
+)
+
+// commandTunnelMode classifies an invocation for tunnel selection. The
+// default is tunnelModeServer: a command that sends server API requests gets
+// the tunnel because the client's transport carries them, not because the
+// command knows about tunnels.
+func commandTunnelMode(cmd string, rest []string) tunnelMode {
+	switch cmd {
+	case "config", "alias", "local", "skill", "sync", "cloudflare-proxy",
+		"native-terminals", "native-terminal", "native-terms", "native-term",
+		gitp2pPeerCommand:
+		return tunnelModeNone
+	case "service":
+		if len(rest) >= 3 && rest[0] == "--sys" && rest[1] == "tunnel" {
+			switch rest[2] {
+			case "register":
+				// The peer-side local command: it registers this machine and
+				// never talks to a server.
+				return tunnelModeNone
+			case "sign", "status", "revoke":
+				// These administer the Tunnel Service that hosts peers, which
+				// lives on the alias's server (the owner), not on the peer.
+				return tunnelModeOwner
+			}
+		}
+	case "event-bus":
+		// Its listener builds its own WebSocket dialer; wired in a later stage.
+		return tunnelModeUnwired
+	}
+	return tunnelModeServer
 }
 
 // validateAliasFlagConflicts rejects --alias combined with the flags that name

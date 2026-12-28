@@ -20,8 +20,8 @@ import (
 // Tokens are never stored here: `config set` owns credentials, and the alias
 // server's token is read from the matching domain at resolve time.
 //
-// Tunnel names the Tunnel Service peer registered on Server: exec and gitp2p
-// then go through that peer instead of running on the server itself. Server is
+// Tunnel names the Tunnel Service peer registered on Server: the server
+// commands then go through that peer instead of running on the server itself. Server is
 // where the peer is looked for — this machine's own server when --tunnel was
 // given without --server, or another address when it was given. The wrapper
 // script never carries the tunnel: it execs `--alias <name>` and the store is

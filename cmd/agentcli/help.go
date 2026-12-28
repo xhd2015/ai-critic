@@ -14,8 +14,9 @@ Global options:
   --port PORT     Shorthand for --server http://localhost:PORT (mutually exclusive with --server)
 %d           Built-in default port when no --server, --port, or saved config
   --token TOKEN   Bearer token (default: saved token for --server)
-  --tunnel NAME   Route 'exec' and 'gitp2p' through a peer registered on the server's Tunnel Service
+  --tunnel NAME   Route the command through a peer registered on the server's Tunnel Service
                   (or on an alias's recorded tunnel; the two must name the same peer)
+  --no-tunnel     Ignore an alias's recorded tunnel and talk to its server directly
   -h, --help      Show this help
 
 Getting started:
@@ -91,11 +92,12 @@ then most commands use saved credentials.
 Global options:
   --server URL    Server base URL (default: saved domain from 'config')
   --alias NAME    Target a saved alias's server (see 'remote-agent alias'); an
-                  alias may also record a tunnel for 'exec' and 'gitp2p'. It is
+                  alias may also record a tunnel. It is
                   also a 'config set' target, so 'xdev-agent config set --token-stdin' works
   --token TOKEN   Bearer token (default: saved token for --server)
-  --tunnel NAME   Route 'exec' and 'gitp2p' through a peer registered on the server's Tunnel Service
+  --tunnel NAME   Route the command through a peer registered on the server's Tunnel Service
                   (or on an alias's recorded tunnel; the two must name the same peer)
+  --no-tunnel     Ignore an alias's recorded tunnel and talk to its server directly
   -h, --help      Show this help
 
 Getting started:

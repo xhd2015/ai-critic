@@ -311,15 +311,15 @@ func TestAliasTunnelResolution(t *testing.T) {
 		}
 	})
 
-	t.Run("commands without a tunnel ignore the alias record", func(t *testing.T) {
+	t.Run("server commands follow the alias record", func(t *testing.T) {
 		world, _ := seedTunnelAliases(t)
 		res := runAliasCLI(t, "--alias", "work", "ping")
 		if res.err != nil {
 			t.Fatalf("ping error = %v (stderr=%s)", res.err, res.stderr)
 		}
-		_, podExecs, _ := world.snapshot()
-		if world.pingCount() != 1 || len(podExecs) != 0 || world.dialCount() != 0 {
-			t.Fatalf("pings = %d podExecs = %v dials = %d, want a direct ping", world.pingCount(), podExecs, world.dialCount())
+		if world.pingCount() != 0 || world.podPingCount() != 1 || world.dialCount() == 0 {
+			t.Fatalf("owner pings = %d pod pings = %d dials = %d, want the ping through the peer",
+				world.pingCount(), world.podPingCount(), world.dialCount())
 		}
 	})
 
@@ -571,10 +571,11 @@ func TestAliasTunnelHelpDocumentsTheRecord(t *testing.T) {
 		help string
 		want []string
 	}{
-		{aliasHelp, []string{"--tunnel NAME", "exec and gitp2p", "the tunnel lives in the store"}},
+		{aliasHelp, []string{"--tunnel NAME", "the server commands", "the tunnel lives in the store"}},
 		{aliasAddHelp, []string{"--tunnel NAME", "this machine's server", "http://localhost:23712", "remote-agent alias add devpod --tunnel work.dev"}},
 		{aliasUpdateHelp, []string{"--tunnel NAME", "--no-tunnel", "embeds neither the server nor the tunnel"}},
 		{aliasListHelp, []string{"recorded tunnel"}},
+		{topLevelHelp(RemoteProfile()), []string{"--tunnel NAME", "--no-tunnel"}},
 	}
 	for _, tc := range cases {
 		for _, want := range tc.want {
@@ -582,5 +583,111 @@ func TestAliasTunnelHelpDocumentsTheRecord(t *testing.T) {
 				t.Errorf("help missing %q:\n%s", want, tc.help)
 			}
 		}
+	}
+}
+
+// pathInList reports whether paths contains want.
+func pathInList(paths []string, want string) bool {
+	for _, p := range paths {
+		if p == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TestAliasTunnelCarriesDownloadUploadQemu: every resolve()-based server command
+// reaches the tunnel peer, not the alias's server. None of these commands has a
+// tunnel branch; the client's dial seam carries them.
+func TestAliasTunnelCarriesDownloadUploadQemu(t *testing.T) {
+	world, _ := seedTunnelAliases(t)
+	dir := t.TempDir()
+
+	local := filepath.Join(dir, "hello.txt")
+	res := runAliasCLI(t, "--alias", "work", "download", "/pod/hello.txt", local)
+	if res.err != nil {
+		t.Fatalf("download error = %v (stderr=%s)", res.err, res.stderr)
+	}
+	data, err := os.ReadFile(local)
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("downloaded = %q (err %v), want hello", data, err)
+	}
+
+	src := filepath.Join(dir, "up.txt")
+	if err := os.WriteFile(src, []byte("hello"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	res = runAliasCLI(t, "--alias", "work", "upload", src, "/pod/uploaded.txt")
+	if res.err != nil {
+		t.Fatalf("upload error = %v (stderr=%s)", res.err, res.stderr)
+	}
+
+	res = runAliasCLI(t, "--alias", "work", "qemu", "status")
+	if res.err != nil {
+		t.Fatalf("qemu status error = %v (stderr=%s)", res.err, res.stderr)
+	}
+
+	podPaths := world.podPathList()
+	for _, want := range []string{
+		"/api/files/download",
+		"/api/files/upload/init",
+		"/api/files/upload/chunk",
+		"/api/files/upload/complete",
+		"/api/remote-agent/qemu/status/stream",
+	} {
+		if !pathInList(podPaths, want) {
+			t.Errorf("pod saw no %s (paths=%v)", want, podPaths)
+		}
+	}
+	if world.dialCount() == 0 {
+		t.Fatal("no tunnel dial was opened")
+	}
+	ownerPaths := world.ownerPathList()
+	for _, p := range []string{"/api/files/download", "/api/files/upload/init", "/api/remote-agent/qemu/status/stream"} {
+		if pathInList(ownerPaths, p) {
+			t.Errorf("owner saw %s; the command did not go through the tunnel", p)
+		}
+	}
+}
+
+// TestAliasTunnelNoTunnelOptsOut: --no-tunnel ignores the alias's recorded
+// tunnel and talks to its server directly.
+func TestAliasTunnelNoTunnelOptsOut(t *testing.T) {
+	world, _ := seedTunnelAliases(t)
+	res := runAliasCLI(t, "--alias", "work", "--no-tunnel", "ping")
+	if res.err != nil {
+		t.Fatalf("ping --no-tunnel error = %v (stderr=%s)", res.err, res.stderr)
+	}
+	if world.pingCount() != 1 || world.dialCount() != 0 {
+		t.Fatalf("owner pings = %d dials = %d, want a direct ping", world.pingCount(), world.dialCount())
+	}
+}
+
+// TestTunnelOwnerAdminDefaultsToOwner: the Tunnel Service admin commands manage
+// the owner that hosts peers, so the alias's recorded tunnel does not apply;
+// an explicit --tunnel routes them to the peer's own service.
+func TestTunnelOwnerAdminDefaultsToOwner(t *testing.T) {
+	world, _ := seedTunnelAliases(t)
+	res := runAliasCLI(t, "--alias", "work", "service", "--sys", "tunnel", "status")
+	if res.err != nil {
+		t.Fatalf("tunnel status error = %v (stderr=%s)", res.err, res.stderr)
+	}
+	if world.dialCount() != 0 {
+		t.Fatalf("dials = %d, want the owner's Tunnel Service", world.dialCount())
+	}
+	if !pathInList(world.ownerPathList(), "/api/tunnel/status") {
+		t.Fatalf("owner tunnel status not called: %v", world.ownerPathList())
+	}
+	if pathInList(world.podPathList(), "/api/tunnel/status") {
+		t.Fatalf("pod tunnel status called: %v", world.podPathList())
+	}
+
+	peerWorld, _ := seedTunnelAliases(t)
+	res = runAliasCLI(t, "--alias", "work", "--tunnel", "work.dev", "service", "--sys", "tunnel", "status")
+	if res.err != nil {
+		t.Fatalf("tunnel status --tunnel error = %v (stderr=%s)", res.err, res.stderr)
+	}
+	if !pathInList(peerWorld.podPathList(), "/api/tunnel/status") {
+		t.Fatalf("pod tunnel status not called: %v", peerWorld.podPathList())
 	}
 }
