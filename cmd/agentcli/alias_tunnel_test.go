@@ -691,3 +691,47 @@ func TestTunnelOwnerAdminDefaultsToOwner(t *testing.T) {
 		t.Fatalf("pod tunnel status not called: %v", peerWorld.podPathList())
 	}
 }
+
+// TestAliasTunnelCarriesEventBusListen: the listener's WebSocket follows the
+// alias's tunnel instead of dialling the alias's server.
+func TestAliasTunnelCarriesEventBusListen(t *testing.T) {
+	world, _ := seedTunnelAliases(t)
+	res := runAliasCLI(t, "--alias", "work", "event-bus", "listen", "--max-events", "1")
+	if res.err != nil {
+		t.Fatalf("event-bus listen error = %v (stderr=%s)", res.err, res.stderr)
+	}
+	if !strings.Contains(res.stdout, "test.event") {
+		t.Fatalf("event-bus stdout = %q, want the pod event", res.stdout)
+	}
+	if !pathInList(world.podPathList(), "/api/event-bus/ws") {
+		t.Fatalf("pod saw no event-bus websocket: %v", world.podPathList())
+	}
+	if pathInList(world.ownerPathList(), "/api/event-bus/ws") {
+		t.Fatalf("owner saw the event-bus websocket: %v", world.ownerPathList())
+	}
+	if world.dialCount() == 0 {
+		t.Fatal("no tunnel dial was opened")
+	}
+}
+
+// TestAgentProxyLineFollowsTunnel: a browser cannot reach the peer, so a
+// tunneled session says so instead of printing the alias's server URL.
+func TestAgentProxyLineFollowsTunnel(t *testing.T) {
+	direct := client.New("https://owner.example", "")
+	line, warning := agentProxyLine(direct, "sess-1")
+	if warning != "" || line != "https://owner.example/api/custom-agents/sessions/sess-1/proxy" {
+		t.Fatalf("direct line = %q, warning = %q", line, warning)
+	}
+
+	tunnelled := client.New("https://owner.example", "")
+	if err := tunnelled.UseTunnel("work.dev"); err != nil {
+		t.Fatalf("UseTunnel: %v", err)
+	}
+	line, warning = agentProxyLine(tunnelled, "sess-1")
+	if warning == "" {
+		t.Fatal("tunnelled proxy line has no warning")
+	}
+	if strings.Contains(line, "https://") || !strings.Contains(line, "/api/custom-agents/sessions/sess-1/proxy") {
+		t.Fatalf("tunnelled line = %q, want the peer path without the owner URL", line)
+	}
+}

@@ -9,11 +9,13 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/xhd2015/ai-critic/client"
 	"github.com/xhd2015/ai-critic/server/eventbus"
 	sharedeb "github.com/xhd2015/dot-pkgs/go-pkgs/eventbus"
 	"github.com/xhd2015/dot-pkgs/go-pkgs/shell/iterm2"
@@ -33,6 +35,9 @@ type EventBusDialFunc func(ctx context.Context, wsURL string, header http.Header
 type EventBusListenOpts struct {
 	Server string
 	Token  string
+	// WSURL is the tunnel-aware WebSocket URL of the event bus; when set it
+	// takes precedence over Server for dialling.
+	WSURL  string
 	Types  []string
 	JSON   bool
 	Replay int
@@ -64,19 +69,22 @@ Run 'remote-agent event-bus listen --help' for listen flags.
 Connect to the server event-bus WebSocket and print each Event as a log line.
 
 Flags:
-  --type T       Only print events of type T (repeatable)
-  --json         Emit one NDJSON Event object per line (no ANSI)
-  --replay N     Print up to N recent hub events (oldest first) before live
-  --open-tty     On agent.tty.started|restarted, open iTerm attach (default: off)
+  --type T        Only print events of type T (repeatable)
+  --json          Emit one NDJSON Event object per line (no ANSI)
+  --replay N      Print up to N recent hub events (oldest first) before live
+  --open-tty      On agent.tty.started|restarted, open iTerm attach (default: off)
+  --max-events N  Stop after N printed events (0 = run until interrupted)
 
 Global options (before event-bus):
   --server URL   Server base URL
   --token TOKEN  Optional Bearer token (empty is ok for open WS)
+  --tunnel NAME  Route through a peer registered on the server's Tunnel Service
+  --no-tunnel    Ignore an alias's recorded tunnel and talk to its server directly
 `
 )
 
 // runEventBus dispatches the event-bus subcommand.
-func runEventBus(stdout, stderr io.Writer, server, token string, tokenSpecified bool, aliasName string, args []string) error {
+func runEventBus(resolve func() (*client.Client, error), stdout, stderr io.Writer, args []string) error {
 	if stdout == nil {
 		stdout = io.Discard
 	}
@@ -93,7 +101,7 @@ func runEventBus(stdout, stderr io.Writer, server, token string, tokenSpecified 
 	rest := args[1:]
 	switch sub {
 	case "listen":
-		return runEventBusListenCLI(stdout, stderr, server, token, tokenSpecified, aliasName, rest)
+		return runEventBusListenCLI(resolve, stdout, stderr, rest)
 	case "-h", "--help":
 		fmt.Fprint(stdout, strings.TrimRight(eventBusRootHelp, "\n")+"\n")
 		return nil
@@ -102,7 +110,7 @@ func runEventBus(stdout, stderr io.Writer, server, token string, tokenSpecified 
 	}
 }
 
-func runEventBusListenCLI(stdout, stderr io.Writer, server, token string, tokenSpecified bool, aliasName string, args []string) error {
+func runEventBusListenCLI(resolve func() (*client.Client, error), stdout, stderr io.Writer, args []string) error {
 	if wantsHelp(args) {
 		fmt.Fprint(stdout, strings.TrimRight(eventBusListenHelp, "\n")+"\n")
 		return nil
@@ -112,11 +120,13 @@ func runEventBusListenCLI(stdout, stderr io.Writer, server, token string, tokenS
 	var jsonOut bool
 	var replay int
 	var openTTY bool
+	var maxEvents int
 	remain, err := flags.
 		StringSlice("--type", &types).
 		Bool("--json", &jsonOut).
 		Int("--replay", &replay).
 		Bool("--open-tty", &openTTY).
+		Int("--max-events", &maxEvents).
 		HelpFunc("-h,--help", func() {
 			fmt.Fprint(stdout, strings.TrimRight(eventBusListenHelp, "\n")+"\n")
 		}).
@@ -132,33 +142,30 @@ func runEventBusListenCLI(stdout, stderr io.Writer, server, token string, tokenS
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(remain, " "))
 	}
 
-	// Resolve server/token from config when not fully specified (same as other commands).
-	if aliasName != "" || server == "" || (!tokenSpecified && token == "") {
-		cli, resolveErr := resolveClient(server, 0, token, tokenSpecified, aliasName)
-		if resolveErr == nil && cli != nil {
-			if server == "" || aliasName != "" {
-				server = cli.Server
-			}
-			if !tokenSpecified && token == "" {
-				token = cli.Token
-			}
-		} else if aliasName != "" {
-			// Unknown alias / unreadable store: surface it instead of falling
-			// back to the default domain.
-			return resolveErr
-		} else if server == "" {
-			return fmt.Errorf("no server specified and no default domain configured. " +
-				"Pass --server, or run 'remote-agent config' to add a domain and mark it as default.")
-		}
+	cli, err := resolve()
+	if err != nil {
+		return err
+	}
+
+	query := url.Values{}
+	if replay > 0 {
+		query.Set("replay", strconv.Itoa(replay))
+	}
+	wsURL, err := cli.WSURL(eventbus.SubscribeWSPath, query)
+	if err != nil {
+		return err
 	}
 
 	return RunEventBusListen(stdout, stderr, EventBusListenOpts{
-		Server:  server,
-		Token:   token,
-		Types:   types,
-		JSON:    jsonOut,
-		Replay:  replay,
-		OpenTTY: openTTY,
+		Server:    cli.Server,
+		Token:     cli.Token,
+		WSURL:     wsURL,
+		DialWS:    eventBusDialFromClient(cli),
+		Types:     types,
+		JSON:      jsonOut,
+		Replay:    replay,
+		OpenTTY:   openTTY,
+		MaxEvents: maxEvents,
 	})
 }
 
@@ -184,7 +191,7 @@ func RunEventBusListen(stdout, stderr io.Writer, opts EventBusListenOpts) error 
 
 	dial := opts.DialWS
 	if dial == nil {
-		dial = defaultEventBusDial
+		return fmt.Errorf("event-bus listen: a WebSocket dialer is required")
 	}
 
 	server := strings.TrimRight(strings.TrimSpace(opts.Server), "/")
@@ -192,7 +199,10 @@ func RunEventBusListen(stdout, stderr io.Writer, opts EventBusListenOpts) error 
 		return fmt.Errorf("event-bus listen: server is required")
 	}
 
-	wsURL := eventBusWSURL(server, opts.Replay)
+	wsURL := strings.TrimSpace(opts.WSURL)
+	if wsURL == "" {
+		return fmt.Errorf("event-bus listen: WebSocket URL is required")
+	}
 	header := http.Header{}
 	if opts.Token != "" {
 		header.Set("Authorization", "Bearer "+opts.Token)
@@ -484,36 +494,19 @@ func makeTypeFilter(types []string) map[string]bool {
 	return m
 }
 
-func eventBusWSURL(server string, replay int) string {
-	base := httpToWSBase(server)
-	u := base + eventbus.SubscribeWSPath
-	if replay > 0 {
-		return u + "?replay=" + url.QueryEscape(fmt.Sprintf("%d", replay))
+// eventBusDialFromClient dials the event-bus WebSocket through the client's
+// transport: a plain WebSocket when direct, a tunnel stream when the client is
+// tunnelled.
+func eventBusDialFromClient(cli *client.Client) EventBusDialFunc {
+	return func(ctx context.Context, wsURL string, header http.Header) (EventBusConn, error) {
+		dialer := *cli.WSDialer()
+		dialer.HandshakeTimeout = 5 * time.Second
+		conn, _, err := dialer.DialContext(ctx, wsURL, header)
+		if err != nil {
+			return nil, err
+		}
+		return &wsEventBusConn{conn: conn, ctx: ctx}, nil
 	}
-	return u
-}
-
-func httpToWSBase(server string) string {
-	s := strings.TrimRight(strings.TrimSpace(server), "/")
-	switch {
-	case strings.HasPrefix(s, "https://"):
-		return "wss://" + strings.TrimPrefix(s, "https://")
-	case strings.HasPrefix(s, "http://"):
-		return "ws://" + strings.TrimPrefix(s, "http://")
-	default:
-		return "ws://" + s
-	}
-}
-
-func defaultEventBusDial(ctx context.Context, wsURL string, header http.Header) (EventBusConn, error) {
-	dialer := websocket.Dialer{
-		HandshakeTimeout: 5 * time.Second,
-	}
-	conn, _, err := dialer.DialContext(ctx, wsURL, header)
-	if err != nil {
-		return nil, err
-	}
-	return &wsEventBusConn{conn: conn, ctx: ctx}, nil
 }
 
 type wsEventBusConn struct {

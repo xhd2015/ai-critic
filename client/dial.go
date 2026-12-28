@@ -183,6 +183,26 @@ func (c *Client) wsEndpointURL(path string) (string, error) {
 	return u.String(), nil
 }
 
+// WSURL renders the ws(s) URL for path (and optional query) on this client's
+// server. Under a tunnel the scheme is ws and the dialer, not TLS, reaches the
+// peer's plain-HTTP server. A caller that builds its own WebSocket URL uses
+// this instead of rewriting Server, so the tunnel choice reaches it.
+func (c *Client) WSURL(path string, query url.Values) (string, error) {
+	raw, err := c.wsEndpointURL(path)
+	if err != nil {
+		return "", err
+	}
+	if len(query) == 0 {
+		return raw, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	u.RawQuery = query.Encode()
+	return u.String(), nil
+}
+
 // RequestBase is the base URL this client's requests are addressed to: Server
 // when direct, and under a tunnel the same host with the scheme forced to http,
 // because the stream already lands on the peer's own plain-HTTP server. A host

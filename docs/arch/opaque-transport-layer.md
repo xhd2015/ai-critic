@@ -1,11 +1,10 @@
 # The opaque transport layer
 
-Status: **stages 1–2 done; stage 3 split in two** — the wire (stage 1) and the
-first two commands on it: `exec` (non-interactive and PTY) and `gitp2p` reach
-the peer's own server through the client's dial seam. Stage 3a wired every
-command that goes through `resolve()` and made `--tunnel` / `--no-tunnel` a
-transport selection for the whole CLI; stage 3b covers the commands with their
-own transport (`event-bus listen`) and browser-facing URLs, plus the guard test.
+Status: **done for every server command** — the wire (stage 1), `exec`
+(non-interactive and PTY) and `gitp2p` (stage 2), every remaining command that
+goes through `resolve()` plus `event-bus listen` (stage 3), and a guard test
+that no command builds its own HTTP/WebSocket client. Only the exec-era wire
+cleanup remains open (§9).
 
 ## 1. The rule
 
@@ -54,8 +53,10 @@ Since stage 2 that split is gone for `exec` and `gitp2p`: both resolve their
 tunnel in `cmd/agentcli/run.go` and hand it to `client.UseTunnel`, so
 `--tunnel`, the alias record and interactivity need no special case. Stage 3a
 applied the same resolution to every command that goes through `resolve()`
-(`download`, `upload`, `qemu`, `ping`, `bash`, …); only commands with their own
-transport (`event-bus listen`) and browser-facing URLs remain for stage 3b.
+(`download`, `upload`, `qemu`, `ping`, `bash`, …), and stage 3b wired the one
+remaining own-dialer command (`event-bus listen`) through the client's
+`WSURL` / `WSDialer`. A guard test now fails when a command file introduces its
+own HTTP or WebSocket client.
 
 ## 3. The target model
 
@@ -181,13 +182,19 @@ branch:
    loopback reverse proxy that forwards each request through the client's
    transport (`startGitHTTPProxy`). `client`'s own WebSocket dial sites
    (`upload_ws.go`, `agent_run.go`, `sshtunnel.go`, `tcpforward.go`) build
-   their URL with `wsEndpointURL` and dial with `WSDialer`. The CLI's event-bus
-   listener is the one remaining own-dialer server command; stage 3b wires it
-   to the same `DialContext`.
-2. **URLs printed for a browser.** A link a command prints (e.g. a session URL)
-   is built from the alias's server, so it points at the owner, not the peer.
-   A command that needs a browser-reachable URL for a peer resource still needs
-   its own handling; this layer is not a reverse proxy for browsers.
+   their URL with `wsEndpointURL` and dial with `WSDialer`. The CLI's event-bus listener takes
+   its URL and dialer from the client as well (`WSURL`, `WSDialer`). A guard
+   test (`TestNoCommandBuildsItsOwnHTTPClient`, `cmd/agentcli/guard_test.go`)
+   fails when a command file introduces its own HTTP or WebSocket client; its
+   allowlist holds only local, non-server channels (`reachability.go`,
+   `wsproxy_doctor.go`, `service_sys_tunnel.go`, `tunnel_forward.go`,
+   `gitp2p_peer.go`).
+2. **URLs printed for a browser.** A link a command prints is built from the
+   alias's server, so it points at the owner, not the peer. Under a tunnel
+   `agent` prints the peer's proxy path with a warning (`agentProxyLine`)
+   instead of a misleading owner URL. A browser-reachable URL for a peer
+   resource still needs its own design; this layer is not a reverse proxy for
+   browsers.
 3. **Non-HTTP channels** (a raw TCP forward into the peer's services, an SSH
    session) are not HTTP and do not get this for free — but they need no new
    concept either: they ask the same `Dial` seam for a `net.Conn` and the peer's
@@ -215,8 +222,9 @@ branch:
   Pure-local commands still reject `--tunnel`; the Tunnel Service admin
   commands (`service --sys tunnel sign|status|revoke`) target the owner unless
   `--tunnel` is explicit.
-- Stage 3b switches `event-bus listen` to the client's dial seam, gives
-  browser-facing URLs a peer-reachable form, and adds a guard test that no
+- Stage 3b (done) replaced the event-bus listener's own dialer with the
+  client's `WSURL` / `WSDialer`, made `agent` print the peer path with a warning
+  instead of the owner URL under a tunnel, and added the guard test that no
   command constructs its own HTTP or WebSocket client.
 
 ## 8. Rejected alternatives
@@ -236,9 +244,8 @@ branch:
 
 ## 9. Open items
 
-- Stage 3b leftovers: the exec-era frames, `/api/tunnel/exec` and
-  `client.TunnelExec*`; the CLI event-bus dialer; browser-facing URLs; the
-  guard test.
+- The exec-era frames, `/api/tunnel/exec` and `client.TunnelExec*` (kept for
+  one release for an old CLI; delete in the next cleanup).
 - Connection reuse: `http.Transport` pools connections, and each pooled
   connection is one tunnel stream. Under a tunnel the pool is per client
   instance, which is unchanged from today's direct behaviour; idle streams are

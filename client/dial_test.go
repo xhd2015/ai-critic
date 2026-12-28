@@ -247,3 +247,31 @@ func mustRequest(t *testing.T, c *Client, path string) *http.Request {
 	}
 	return req
 }
+
+// TestWSURLFollowsTunnel: a WebSocket URL built for a client carries the
+// tunnel's scheme and host rules, so commands that dial their own socket do
+// not have to rewrite Server.
+func TestWSURLFollowsTunnel(t *testing.T) {
+	query := url.Values{"replay": {"1"}}
+
+	direct := New("https://owner.example", "tok")
+	got, err := direct.WSURL("/api/event-bus/ws", query)
+	if err != nil {
+		t.Fatalf("direct WSURL: %v", err)
+	}
+	if want := "wss://owner.example/api/event-bus/ws?replay=1"; got != want {
+		t.Fatalf("direct WSURL = %q, want %q", got, want)
+	}
+
+	tunnelled := New("https://owner.example", "tok")
+	if err := tunnelled.UseTunnel("work.dev"); err != nil {
+		t.Fatalf("UseTunnel: %v", err)
+	}
+	got, err = tunnelled.WSURL("/api/event-bus/ws", query)
+	if err != nil {
+		t.Fatalf("tunnelled WSURL: %v", err)
+	}
+	if want := "ws://owner.example/api/event-bus/ws?replay=1"; got != want {
+		t.Fatalf("tunnelled WSURL = %q, want %q", got, want)
+	}
+}

@@ -403,7 +403,11 @@ func runAgentRun(resolve func() (*client.Client, error), args []string) error {
 	}
 	fmt.Printf("Port:       %d\n", res.Port)
 	fmt.Printf("URL:        %s\n", res.URL)
-	fmt.Printf("Proxy:      %s\n", customAgentProxyBase(cli, res.SessionID))
+	proxyLine, proxyWarning := agentProxyLine(cli, res.SessionID)
+	if proxyWarning != "" {
+		fmt.Fprintln(os.Stderr, "warning: "+proxyWarning)
+	}
+	fmt.Printf("Proxy:      %s\n", proxyLine)
 	return nil
 }
 
@@ -447,10 +451,16 @@ func parsePermissionRules(rules []string) (map[string]string, error) {
 	return m, nil
 }
 
-func customAgentProxyBase(cli *client.Client, sessionID string) string {
-	base := strings.TrimRight(cli.Server, "/")
+// agentProxyLine renders the browser-facing proxy URL of a custom agent
+// session. Under a tunnel the session lives on the peer, which the browser
+// cannot reach, so the line says so instead of printing the alias's server.
+func agentProxyLine(cli *client.Client, sessionID string) (line, warning string) {
 	path := "/api/custom-agents/sessions/" + url.PathEscape(sessionID) + "/proxy"
-	return base + path
+	if cli.Tunnel() != "" {
+		return fmt.Sprintf("tunnel peer %s (not browser-reachable): %s", cli.Tunnel(), path),
+			fmt.Sprintf("tunnel %q selected; browser URLs point at the alias's server, not the peer", cli.Tunnel())
+	}
+	return strings.TrimRight(cli.Server, "/") + path, ""
 }
 
 func formatAgentTime(v string) string {

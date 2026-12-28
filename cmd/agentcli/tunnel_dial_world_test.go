@@ -126,6 +126,20 @@ func newTunnelDialWorld(t *testing.T, gitRoot string) *tunnelDialWorld {
 	podMux.HandleFunc("/api/tunnel/status", func(rw http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(rw).Encode(map[string]any{})
 	})
+	podMux.HandleFunc("/api/event-bus/ws", func(rw http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		conn, err := upgrader.Upgrade(rw, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"id":"evt-1","ts":"2026-01-01T00:00:00Z","type":"test.event","payload":{"ok":true}}`))
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	})
 	if gitRoot != "" {
 		gitHandler := gitp2p.NewHTTPHandler(gitp2p.HTTPOptions{
 			Repos:     []string{gitRoot},

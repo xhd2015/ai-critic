@@ -135,9 +135,6 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	if mode == tunnelModeNone && tunnelName != "" {
 		return fmt.Errorf("--tunnel is only supported for commands that talk to the server (got %q)", cmd)
 	}
-	if mode == tunnelModeUnwired && tunnelName != "" {
-		return fmt.Errorf("--tunnel is not supported for the %s command yet", cmd)
-	}
 	var choice tunnelChoice
 	if (mode == tunnelModeServer && !noTunnel) || (mode == tunnelModeOwner && tunnelName != "") {
 		var terr error
@@ -286,7 +283,7 @@ func runCLI(profile Profile, args []string, stdout, stderr io.Writer) error {
 	case "sync":
 		return runSync(rest)
 	case "event-bus":
-		return runEventBus(stdout, stderr, server, token, tokenSpecified, aliasName, rest)
+		return runEventBus(resolve, stdout, stderr, rest)
 	default:
 		return fmt.Errorf("unknown command: %s", cmd)
 	}
@@ -306,9 +303,6 @@ const (
 	// tunnelModeNone: the command does not talk to a server; --tunnel is an
 	// error.
 	tunnelModeNone
-	// tunnelModeUnwired: the command carries its own transport and is not
-	// wired yet; an explicit --tunnel is an error until then.
-	tunnelModeUnwired
 )
 
 // commandTunnelMode classifies an invocation for tunnel selection. The
@@ -334,9 +328,6 @@ func commandTunnelMode(cmd string, rest []string) tunnelMode {
 				return tunnelModeOwner
 			}
 		}
-	case "event-bus":
-		// Its listener builds its own WebSocket dialer; wired in a later stage.
-		return tunnelModeUnwired
 	}
 	return tunnelModeServer
 }
